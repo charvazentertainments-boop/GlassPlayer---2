@@ -105,7 +105,7 @@ fun BoxScope.Dock(vm: PlayerViewModel, screen: Screen, onBack: () -> Unit, onSea
     val vis by animateFloatAsState(if (screen == Screen.SETTINGS || vm.queue.isEmpty()) 0f else 1f, tween(300), label = "vis")
     if (vis > 0.01f) {
         Row(
-            Modifier.align(BiasAlignment(0f, lerp(0.30f, 1f, t)))
+            Modifier.align(BiasAlignment(0f, 0.30f + 0.70f * t))
                 .fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp * t).alpha(vis),
             verticalAlignment = Alignment.Top
         ) {

@@ -232,7 +232,7 @@ fun NowScreen(vm: PlayerViewModel, openList: () -> Unit, onRetry: () -> Unit) {
                                 val ad = abs(d)
                                 translationX = sign(d) * shiftOf(ad) * cardW.toPx()
                                 rotationY = -d.coerceIn(-1f, 1f) * 55f   // left cards CCW, right cards CW (facing the centre)
-                                cameraDistance = 16f * density
+                                cameraDistance = with(density) { 16.dp.toPx() }
                                 val s = scaleOf(ad)
                                 scaleX = s; scaleY = s
                                 this.alpha = if (ad <= 2f) 1f else (3f - ad).coerceIn(0f, 1f)

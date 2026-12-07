@@ -40,6 +40,7 @@ object PlayerHolder {
         })
         p.setPlaybackSpeed(prefs.speed)
         p.setSkipSilenceEnabled(prefs.skipSilence)
+        p.volume = prefs.volume
         fx.attach(p.audioSessionId)
         player = p
         return p

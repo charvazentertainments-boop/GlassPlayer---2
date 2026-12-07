@@ -59,7 +59,7 @@ class Metrics(val w: Dp, val h: Dp) {
 }
 
 val LocalMetrics = compositionLocalOf { Metrics(390.dp, 800.dp) }
-val DockH = 74.dp
+val DockH = 100.dp
 
 private fun shiftOf(a: Float) = if (a <= 1f) 0.68f * a else 0.68f + 0.314f * (a - 1f)
 private fun scaleOf(a: Float) = if (a <= 1f) 1f - 0.04f * a else max(0.96f - 0.11f * (a - 1f), 0.5f)
@@ -160,6 +160,8 @@ fun BoxScope.Dock(vm: PlayerViewModel, screen: Screen, onBack: () -> Unit, onSea
             }
             Spacer(Modifier.height(12.dp))
             SeekBar(vm)
+            Spacer(Modifier.height(4.dp))
+            VolumeBar(vm)
         }
     }
 }
@@ -225,6 +227,11 @@ fun NowScreen(vm: PlayerViewModel, openList: () -> Unit, onRetry: () -> Unit) {
                     key(queue[page].id) {
                         val a0 = min(abs((page - c) - pager.currentPageOffsetFraction), 2f)
                         val t by animateFloatAsState(if (page == vm.index) 1f else 0f, tween(450), label = "t")
+                        val selectedScale by animateFloatAsState(
+                            if (page == vm.index && pager.settledPage == page) 1.1f else 1f,
+                            tween(450, easing = FastOutSlowInEasing),
+                            label = "selectedCardScale"
+                        )
                         SongCard(
                             queue[page], t,
                             Modifier.zIndex(-a0).size(cardW, cardH).graphicsLayer {
@@ -233,7 +240,7 @@ fun NowScreen(vm: PlayerViewModel, openList: () -> Unit, onRetry: () -> Unit) {
                                 translationX = sign(d) * shiftOf(ad) * cardW.toPx()
                                 rotationY = -d.coerceIn(-1f, 1f) * 55f   // left cards CCW, right cards CW (facing the centre)
                                 cameraDistance = with(density) { 16.dp.toPx() }
-                                val s = scaleOf(ad)
+                                val s = scaleOf(ad) * selectedScale
                                 scaleX = s; scaleY = s
                                 this.alpha = if (ad <= 2f) 1f else (3f - ad).coerceIn(0f, 1f)
                             },

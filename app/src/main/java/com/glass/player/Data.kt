@@ -49,6 +49,9 @@ class Prefs(ctx: Context) {
     var skipSilence: Boolean
         get() = sp.getBoolean("skip", false)
         set(v) { sp.edit().putBoolean("skip", v).apply() }
+    var volume: Float
+        get() = sp.getFloat("volume", 1f)
+        set(v) { sp.edit().putFloat("volume", v.coerceIn(0f, 1f)).apply() }
     var eqOn: Boolean
         get() = sp.getBoolean("eqOn", false)
         set(v) { sp.edit().putBoolean("eqOn", v).apply() }

@@ -1,0 +1,1 @@
+Place the generated fallback cover artwork here as no_cover.png. The app loads it from assets when a track has no embedded or album artwork.

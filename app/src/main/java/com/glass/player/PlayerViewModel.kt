@@ -35,6 +35,7 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
     var repeatMode by mutableIntStateOf(Player.REPEAT_MODE_OFF); private set
     var position by mutableLongStateOf(0L); private set
     var duration by mutableLongStateOf(1L); private set
+    var volume by mutableFloatStateOf(prefs.volume); private set
     var cover by mutableStateOf<Bitmap?>(null); private set
     var loaded by mutableStateOf(false); private set
     var sleepMinutes by mutableIntStateOf(0); private set
@@ -47,6 +48,11 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val listener = object : Player.Listener {
         override fun onEvents(p: Player, events: Player.Events) { syncState() }
+
+        override fun onVolumeChanged(volume: Float) {
+            this@PlayerViewModel.volume = volume.coerceIn(0f, 1f)
+            prefs.volume = this@PlayerViewModel.volume
+        }
     }
 
     init {
@@ -69,6 +75,7 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         repeatMode = player.repeatMode
         duration = if (player.duration > 0) player.duration else 1L
         position = player.currentPosition
+        volume = player.volume.coerceIn(0f, 1f)
         val i = player.currentMediaItemIndex
         if (i != index) { index = i; position = 0L; loadCover() }
     }
@@ -135,6 +142,15 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         val p = (f.coerceIn(0f, 1f) * duration).toLong()
         player.seekTo(p); position = p
     }
+
+    fun changeVolume(value: Float) {
+        val next = value.coerceIn(0f, 1f)
+        volume = next
+        prefs.volume = next
+        player.volume = next
+    }
+
+    fun adjustVolume(delta: Float) = changeVolume(volume + delta)
 
     fun playGroup(songs: List<Song>) { queueIsAll = false; setQueue(songs, 0, true) }
 

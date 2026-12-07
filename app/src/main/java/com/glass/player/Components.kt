@@ -1,6 +1,7 @@
 package com.glass.player
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -158,12 +159,21 @@ fun Backdrop(bitmap: Bitmap?) {
 fun Cover(song: Song, modifier: Modifier, shape: Shape) {
     val ctx = LocalContext.current
     var bmp by remember(song.id) { mutableStateOf(CoverLoader.peek(song.id)) }
+    val fallback = remember(ctx) {
+        runCatching {
+            ctx.assets.open("no_cover.png").use { stream ->
+                BitmapFactory.decodeStream(stream)?.asImageBitmap()
+            }
+        }.getOrNull()
+    }
     LaunchedEffect(song.id) { if (bmp == null) bmp = CoverLoader.load(ctx, song) }
     Box(modifier.clip(shape)) {
         val b = bmp
         if (b != null) {
             val img = remember(b) { b.asImageBitmap() }
             Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        } else if (fallback != null) {
+            Image(fallback, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(Icons.Rounded.MusicNote, null, Modifier.fillMaxSize(0.34f), tint = Color.White.copy(0.5f))
@@ -306,5 +316,40 @@ fun SeekBar(vm: PlayerViewModel, modifier: Modifier = Modifier) {
             }
         }
         Text(fmt(vm.duration), color = Color.White.copy(0.85f), fontSize = 9.sp)
+    }
+}
+
+/** Volume line, visually matched to the seek line; tap or drag to change player volume. */
+@Composable
+fun VolumeBar(vm: PlayerViewModel, modifier: Modifier = Modifier) {
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val frac = (drag ?: vm.volume).coerceIn(0f, 1f)
+
+    Row(modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Keep the thumb aligned with the seek track between its time labels.
+        Spacer(Modifier.width(30.dp))
+        Box(
+            Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp)
+                .pointerInput(Unit) { detectTapGestures { vm.changeVolume(it.x / size.width) } }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { drag = (it.x / size.width).coerceIn(0f, 1f) },
+                        onDragEnd = { drag?.let { value -> vm.changeVolume(value) }; drag = null },
+                        onDragCancel = { drag = null },
+                        onHorizontalDrag = { change, _ ->
+                            drag = (change.position.x / size.width).coerceIn(0f, 1f)
+                        }
+                    )
+                }
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val y = size.height / 2
+                val x = size.width * frac
+                val r = 5.dp.toPx()
+                if (x > 0f) drawLine(Color.White, Offset(0f, y), Offset(x, y), 2.dp.toPx(), StrokeCap.Round)
+                drawCircle(Color.White, r, Offset(x.coerceIn(r, size.width - r), y))
+            }
+        }
+        Spacer(Modifier.width(30.dp))
     }
 }

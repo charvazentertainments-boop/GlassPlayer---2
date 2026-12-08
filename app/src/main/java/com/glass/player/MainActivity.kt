@@ -7,20 +7,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.activity.viewModels
 
 class MainActivity : ComponentActivity() {
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                val step = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) 0.05f else -0.05f
-                val player = PlayerHolder.get(applicationContext)
-                player.volume = (player.volume + step).coerceIn(0f, 1f)
-            }
-            return true
-        }
-        return super.dispatchKeyEvent(event)
-    }
+    private val vm: PlayerViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -28,9 +18,25 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
-        setContent {
-            val vm: PlayerViewModel = viewModel()
-            GlassApp(vm)
+        setContent { GlassApp(vm) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.refreshVolume(false)
+    }
+
+    override fun onStop() {
+        vm.saveStateNow()
+        super.onStop()
+    }
+
+    /** Hardware volume keys drive our own volume bar instead of the system slider. */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            vm.volumeKey(keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+            return true
         }
+        return super.onKeyDown(keyCode, event)
     }
 }

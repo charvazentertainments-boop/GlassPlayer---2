@@ -25,9 +25,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -52,16 +52,20 @@ enum class Screen { NOW, LIST, SETTINGS }
 /** All layout numbers are fractions of the screen width, measured from the reference mock-ups. */
 class Metrics(val w: Dp, val h: Dp) {
     val margin = w * 0.143f          // side margin of cards, grid, dock
-    val cardW = w * 0.29f            // centre card in the carousel
+    val cardW = w * 0.29f            // base size of a carousel card (playing = x1.1, others = x0.9)
     val cardH = cardW * 1.27f
-    val pageW = cardW * 0.68f        // distance between neighbouring cards
+    val pageW = cardW * 0.80f        // distance between neighbouring cards
     val panelH = w * 0.096f          // control pill height
 }
 
 val LocalMetrics = compositionLocalOf { Metrics(390.dp, 800.dp) }
-val DockH = 100.dp
+val DockH = 98.dp                    // panel + seek bar + volume bar
 
-private fun shiftOf(a: Float) = if (a <= 1f) 0.68f * a else 0.68f + 0.314f * (a - 1f)
+private const val LOOP_PAGES = 200_000
+private const val LOOP_BASE = 100_000
+private fun startPage(index: Int, n: Int) = LOOP_BASE - LOOP_BASE % n + index
+
+private fun shiftOf(a: Float) = if (a <= 1f) 0.80f * a else 0.80f + 0.29f * (a - 1f)
 private fun scaleOf(a: Float) = if (a <= 1f) 1f - 0.04f * a else max(0.96f - 0.11f * (a - 1f), 0.5f)
 
 fun Modifier.fadeEdges(top: Dp, bottom: Dp): Modifier = this
@@ -82,7 +86,11 @@ fun Modifier.fadeEdges(top: Dp, bottom: Dp): Modifier = this
 fun GlassApp(vm: PlayerViewModel) {
     var screen by remember { mutableStateOf(Screen.NOW) }
     var search by remember { mutableStateOf<String?>(null) }
+    var menuSong by remember { mutableStateOf<Song?>(null) }
+    var coverTarget by remember { mutableStateOf<Song?>(null) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
+    var minSplash by remember { mutableStateOf(false) }
+    val showSplash = !(minSplash && vm.loaded)
     val small = remember(vm.cover) { vm.cover?.let { Bitmap.createScaledBitmap(it, 16, 16, true).asImageBitmap() } }
     val bd = remember(small, rootSize) { BackdropInfo(small, rootSize) }
     val perms = remember {
@@ -91,124 +99,153 @@ fun GlassApp(vm: PlayerViewModel) {
         else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { vm.loadSongs() }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val target = coverTarget
+        if (uri != null && target != null) vm.setCover(target, uri)
+        coverTarget = null
+    }
     LaunchedEffect(Unit) { vm.loadSongs(); launcher.launch(perms) }
+    LaunchedEffect(Unit) { delay(1500); minSplash = true }
     BackHandler(enabled = screen != Screen.NOW || search != null) {
         if (search != null) search = null else screen = Screen.NOW
     }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
-      CompositionLocalProvider(LocalBackdrop provides bd) {
-        Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { rootSize = it }) {
-            Backdrop(vm.cover)
-            BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) {
-                val m = remember(maxWidth, maxHeight) { Metrics(maxWidth, maxHeight) }
-                CompositionLocalProvider(LocalMetrics provides m) {
-                    AnimatedContent(
-                        targetState = screen,
-                        transitionSpec = {
-                            (fadeIn(tween(420)) + scaleIn(tween(420), initialScale = 0.94f)) togetherWith fadeOut(tween(250))
-                        },
-                        label = "screen"
-                    ) { s ->
-                        when (s) {
-                            Screen.NOW -> NowScreen(vm, { screen = Screen.LIST }, { launcher.launch(perms) })
-                            Screen.LIST -> ListScreen(vm, search, { search = it }) { screen = Screen.NOW }
-                            Screen.SETTINGS -> SettingsScreen(vm) { screen = Screen.NOW }
+        CompositionLocalProvider(LocalBackdrop provides bd) {
+            Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { rootSize = it }) {
+                Backdrop(vm.cover)
+                BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding()) {
+                    val m = remember(maxWidth, maxHeight) { Metrics(maxWidth, maxHeight) }
+                    CompositionLocalProvider(LocalMetrics provides m) {
+                        AnimatedContent(
+                            targetState = screen,
+                            transitionSpec = {
+                                (fadeIn(tween(420)) + scaleIn(tween(420), initialScale = 0.94f)) togetherWith fadeOut(tween(250))
+                            },
+                            label = "screen"
+                        ) { s ->
+                            when (s) {
+                                Screen.NOW -> NowScreen(vm, { screen = Screen.LIST }, { launcher.launch(perms) }) { menuSong = it }
+                                Screen.LIST -> ListScreen(vm, search, { search = it }, { menuSong = it }) { screen = Screen.NOW }
+                                Screen.SETTINGS -> SettingsScreen(vm) { screen = Screen.NOW }
+                            }
+                        }
+                        Dock(
+                            vm, screen,
+                            onBack = { search = null; screen = Screen.NOW },
+                            onSearch = { search = if (search == null) "" else null }
+                        )
+                        AnimatedVisibility(
+                            visible = screen == Screen.NOW && vm.queue.isNotEmpty(),
+                            modifier = Modifier.align(Alignment.TopCenter).offset(y = m.h * 0.85f - 20.dp),
+                            enter = fadeIn(), exit = fadeOut()
+                        ) {
+                            GlassHexButton { screen = Screen.SETTINGS }
                         }
                     }
-                    Dock(
-                        vm, screen,
-                        onBack = { search = null; screen = Screen.NOW },
-                        onSearch = { search = if (search == null) "" else null }
-                    )
-                    AnimatedVisibility(
-                        visible = screen == Screen.NOW && vm.queue.isNotEmpty(),
-                        modifier = Modifier.align(Alignment.TopCenter).offset(y = m.h * 0.85f - 20.dp),
-                        enter = fadeIn(), exit = fadeOut()
-                    ) {
-                        GlassHexButton { screen = Screen.SETTINGS }
-                    }
                 }
+                menuSong?.let { s ->
+                    SongMenu(vm, s, onPickCover = { coverTarget = s; picker.launch("image/*") }, onDismiss = { menuSong = null })
+                }
+                AnimatedVisibility(
+                    visible = showSplash, enter = EnterTransition.None, exit = fadeOut(tween(600))
+                ) { Splash() }
             }
         }
-      }
     }
 }
 
-/** Controls + seek bar. Sits 26dp under the carousel (NOW) and slides to the bottom (LIST). */
+/** Controls + seek bar + volume bar. Under the carousel (NOW) and slides to the bottom (LIST). */
 @Composable
 fun BoxScope.Dock(vm: PlayerViewModel, screen: Screen, onBack: () -> Unit, onSearch: () -> Unit) {
     val m = LocalMetrics.current
     val t by animateFloatAsState(if (screen == Screen.LIST) 1f else 0f, tween(600, easing = FastOutSlowInEasing), label = "dock")
     val vis by animateFloatAsState(if (screen == Screen.SETTINGS || vm.queue.isEmpty()) 0f else 1f, tween(300), label = "vis")
+    var volShown by remember { mutableStateOf(false) }
+    LaunchedEffect(vm.volumeTick) {
+        if (vm.volumeTick > 0) { volShown = true; delay(2200); volShown = false }
+    }
+    val volAlpha by animateFloatAsState(if (volShown) 1f else 0f, tween(if (volShown) 150 else 600), label = "vol")
     if (vis <= 0.01f) return
-    val yNow = m.h * 0.47f + m.cardH / 2 + m.w * 0.066f
-    val yList = m.h - DockH - 16.dp
+    val yNow = m.h * 0.47f + m.cardH * 0.55f + m.w * 0.066f
+    val yList = m.h - DockH - 12.dp
     Box(
         Modifier.align(Alignment.TopStart).offset(y = lerp(yNow, yList, t))
             .fillMaxWidth().padding(horizontal = m.margin).height(DockH).alpha(vis)
     ) {
         Column {
             Row(Modifier.fillMaxWidth().height(m.panelH), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(34.dp * t).fillMaxHeight().clipToBounds().alpha(t), Alignment.Center) {
+                // back + search are shifted left so their glyphs line up with the card edge above
+                Box(Modifier.offset(x = (-13).dp).width(34.dp * t).fillMaxHeight().clipToBounds().alpha(t), Alignment.Center) {
                     GlassIcon(Icons.Rounded.ArrowBackIosNew, "Back", size = 17.dp, alpha = 0.85f) { onBack() }
                 }
-                Box(Modifier.width(34.dp * t).fillMaxHeight().clipToBounds().alpha(t), Alignment.Center) {
+                Box(Modifier.offset(x = (-13).dp).width(34.dp * t).fillMaxHeight().clipToBounds().alpha(t), Alignment.Center) {
                     GlassIcon(Icons.Rounded.Search, "Search", size = 18.dp, alpha = 0.85f) { onSearch() }
                 }
                 ControlPanel(vm, Modifier.weight(1f))
             }
             Spacer(Modifier.height(12.dp))
             SeekBar(vm)
-            Spacer(Modifier.height(4.dp))
-            VolumeBar(vm)
+            if (volAlpha > 0.02f) VolumeBar(vm, Modifier.alpha(volAlpha))
         }
     }
 }
 
-@OptIn(FlowPreview::class)
 @Composable
-fun NowScreen(vm: PlayerViewModel, openList: () -> Unit, onRetry: () -> Unit) {
-    val queue = vm.queue
-    if (queue.isEmpty()) {
+fun NowScreen(vm: PlayerViewModel, openList: () -> Unit, onRetry: () -> Unit, onMenu: (Song) -> Unit) {
+    if (vm.queue.isEmpty()) {
         Box(Modifier.fillMaxSize().clickable { onRetry() }, Alignment.Center) {
-            Text(if (vm.loaded) "No music found\nTap to allow access / retry" else "Loading…",
+            Text(if (vm.loaded) "No music found\nTap to allow access / retry" else "",
                 color = Color.White.copy(0.8f), fontSize = 13.sp)
         }
         return
     }
+    key(vm.queueVersion) { Carousel(vm, openList, onMenu) }
+}
+
+@OptIn(FlowPreview::class)
+@Composable
+private fun Carousel(vm: PlayerViewModel, openList: () -> Unit, onMenu: (Song) -> Unit) {
     val m = LocalMetrics.current
+    val queue = vm.queue
+    val n = queue.size
     val cardW = m.cardW
     val cardH = m.cardH
     val padH = (m.w - m.pageW) / 2
-    val boxH = cardH + 24.dp
-    val pager = rememberPagerState(initialPage = vm.index.coerceIn(0, queue.lastIndex)) { queue.size }
+    val boxH = cardH + 36.dp
+    // endless loop: a huge virtual page range, song = page mod n
+    val pager = rememberPagerState(initialPage = startPage(vm.index.coerceIn(0, n - 1), n)) { LOOP_PAGES }
     val scope = rememberCoroutineScope()
     var auto by remember { mutableStateOf(false) }
-    val density = LocalDensity.current
-    val cardWpx = with(density) { cardW.toPx() }
-    val cardHpx = with(density) { cardH.toPx() }
+    val dens = LocalDensity.current
+    val cardWpx = with(dens) { cardW.toPx() }
+    val cardHpx = with(dens) { cardH.toPx() }
     var boxPos by remember { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // player -> carousel (auto-next, shuffle, tap in list...). Shuffle = very fast sweep + soft landing.
-    LaunchedEffect(vm.index, queue.size) {
-        val target = vm.index.coerceIn(0, queue.lastIndex)
-        if (pager.currentPage != target) {
+    // player -> carousel (auto-next, shuffle, tap in list...) by the shortest way round the loop.
+    // Shuffle = very fast sweep + soft landing.
+    LaunchedEffect(vm.index) {
+        val target = vm.index.coerceIn(0, n - 1)
+        val cur = pager.currentPage
+        val curIdx = cur % n
+        if (curIdx != target) {
+            var diff = target - curIdx
+            if (diff > n / 2) diff -= n else if (diff < -n / 2) diff += n
             auto = true
             try {
-                val far = abs(pager.currentPage - target) > 3
                 val spec: AnimationSpec<Float> =
-                    if (vm.shuffle && far) tween(700, easing = CubicBezierEasing(0.05f, 0.9f, 0.15f, 1f))
+                    if (vm.shuffle && abs(diff) > 3) tween(700, easing = CubicBezierEasing(0.05f, 0.9f, 0.15f, 1f))
                     else tween(480, easing = FastOutSlowInEasing)
-                pager.animateScrollToPage(target, animationSpec = spec)
+                pager.animateScrollToPage(cur + diff, animationSpec = spec)
             } finally { auto = false }
         }
     }
     // carousel -> player: only once the scroll has fully settled
     LaunchedEffect(pager) {
         snapshotFlow { pager.settledPage }.debounce(180).collect {
-            if (!auto && it != vm.index && it in queue.indices) vm.select(it)
+            val idx = it % n
+            if (!auto && idx != vm.index) vm.select(idx)
         }
     }
 
@@ -222,25 +259,24 @@ fun NowScreen(vm: PlayerViewModel, openList: () -> Unit, onRetry: () -> Unit) {
                 Alignment.Center
             ) {
                 val c = pager.currentPage
+                val dPlay = ((vm.index - c % n) % n + n) % n
+                val playingPage = c + if (dPlay <= n / 2) dPlay else dPlay - n
                 for (page in (c - 3)..(c + 3)) {
-                    if (page !in queue.indices) continue
-                    key(queue[page].id) {
+                    val song = queue.getOrNull(page % n) ?: continue
+                    key(page) {
                         val a0 = min(abs((page - c) - pager.currentPageOffsetFraction), 2f)
-                        val t by animateFloatAsState(if (page == vm.index) 1f else 0f, tween(450), label = "t")
-                        val selectedScale by animateFloatAsState(
-                            if (page == vm.index && pager.settledPage == page) 1.1f else 1f,
-                            tween(450, easing = FastOutSlowInEasing),
-                            label = "selectedCardScale"
-                        )
+                        val t by animateFloatAsState(if (page == playingPage) 1f else 0f, tween(450), label = "t")
                         SongCard(
-                            queue[page], t,
+                            song, t,
                             Modifier.zIndex(-a0).size(cardW, cardH).graphicsLayer {
                                 val d = (page - pager.currentPage) - pager.currentPageOffsetFraction
                                 val ad = abs(d)
-                                translationX = sign(d) * shiftOf(ad) * cardW.toPx()
-                                rotationY = -d.coerceIn(-1f, 1f) * 55f   // left cards CCW, right cards CW (facing the centre)
-                                cameraDistance = with(density) { 16.dp.toPx() }
-                                val s = scaleOf(ad) * selectedScale
+                                translationX = sign(d) * shiftOf(ad) * cardWpx
+                                // left cards turn counter-clockwise, right cards clockwise (facing the centre)
+                                rotationY = -d.coerceIn(-1f, 1f) * 65f
+                                cameraDistance = 16f * this.density
+                                // playing card x1.1, all others x0.9
+                                val s = scaleOf(ad) * (0.9f + 0.2f * t)
                                 scaleX = s; scaleY = s
                                 this.alpha = if (ad <= 2f) 1f else (3f - ad).coerceIn(0f, 1f)
                             },
@@ -255,17 +291,23 @@ fun NowScreen(vm: PlayerViewModel, openList: () -> Unit, onRetry: () -> Unit) {
                     }
                 }
             }
-            // invisible pager on top: owns the swipe gesture and taps
+            // invisible pager on top: owns the swipe gesture, taps and long-press
             HorizontalPager(
                 state = pager,
                 modifier = Modifier.fillMaxSize().pointerInput(Unit) {
-                    detectTapGestures { off ->
-                        val mid = size.width / 2f
-                        if (abs(off.x - mid) < cardW.toPx() / 2f) openList()
-                        else scope.launch {
-                            pager.animateScrollToPage((pager.currentPage + if (off.x > mid) 1 else -1).coerceIn(0, queue.lastIndex))
+                    detectTapGestures(
+                        onLongPress = { off ->
+                            if (abs(off.x - size.width / 2f) < cardW.toPx() / 2f)
+                                vm.queue.getOrNull(vm.index)?.let { onMenu(it) }
+                        },
+                        onTap = { off ->
+                            val mid = size.width / 2f
+                            if (abs(off.x - mid) < cardW.toPx() / 2f) openList()
+                            else scope.launch {
+                                pager.animateScrollToPage(pager.currentPage + if (off.x > mid) 1 else -1)
+                            }
                         }
-                    }
+                    )
                 },
                 contentPadding = PaddingValues(horizontal = padH),
                 pageSize = PageSize.Fixed(m.pageW),
@@ -278,7 +320,10 @@ fun NowScreen(vm: PlayerViewModel, openList: () -> Unit, onRetry: () -> Unit) {
 private data class Tile(val song: Song, val title: String, val sub: String, val songIndex: Int, val group: List<Song>?)
 
 @Composable
-fun ListScreen(vm: PlayerViewModel, search: String?, onSearch: (String?) -> Unit, onBack: () -> Unit) {
+fun ListScreen(
+    vm: PlayerViewModel, search: String?, onSearch: (String?) -> Unit,
+    onMenu: (Song) -> Unit, onBack: () -> Unit
+) {
     val m = LocalMetrics.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val q = search?.trim()?.lowercase().orEmpty()
@@ -330,27 +375,34 @@ fun ListScreen(vm: PlayerViewModel, search: String?, onSearch: (String?) -> Unit
                 }
                 val e by animateFloatAsState(if (shown) 1f else 0f, tween(420, easing = FastOutSlowInEasing), label = "e")
                 val active = tab == 0 && tile.songIndex == vm.index
-                val t by animateFloatAsState(if (active || tab != 0) 1f else 0f, tween(450), label = "t")
                 var origin by remember { mutableStateOf(Offset.Zero) }
+                // every card shows title + artist; the playing one gets a thin progress line on its outline
                 SongCard(
-                    tile.song, t,
-                    Modifier.onGloballyPositioned { origin = it.positionInRoot() }.fillMaxWidth().aspectRatio(0.835f).graphicsLayer {
-                        alpha = e
-                        val s = 0.85f + 0.15f * e
-                        scaleX = s; scaleY = s
-                        translationY = (1f - e) * 60f * (if (pos / 3 >= activeRow) 1f else -1f)
-                    }.clickable {
-                        when {
-                            tile.group != null -> { vm.playGroup(tile.group); tab = 0; onSearch(null) }
-                            tile.songIndex == vm.index -> onBack()
-                            else -> vm.select(tile.songIndex)
-                        }
-                    },
-                    tile.title, tile.sub, origin = { origin }
+                    tile.song, 1f,
+                    Modifier.onGloballyPositioned { origin = it.positionInRoot() }
+                        .fillMaxWidth().aspectRatio(0.835f).graphicsLayer {
+                            alpha = e
+                            val s = 0.85f + 0.15f * e
+                            scaleX = s; scaleY = s
+                            translationY = (1f - e) * 60f * (if (pos / 3 >= activeRow) 1f else -1f)
+                        }.pointerInput(tile, active, tab) {
+                            detectTapGestures(
+                                onLongPress = { if (active) onMenu(tile.song) },
+                                onTap = {
+                                    when {
+                                        tile.group != null -> { vm.playGroup(tile.group); tab = 0; onSearch(null) }
+                                        tile.songIndex == vm.index -> onBack()
+                                        else -> vm.select(tile.songIndex)
+                                    }
+                                }
+                            )
+                        },
+                    tile.title, tile.sub, origin = { origin },
+                    progress = if (active) ({ vm.position.toFloat() / vm.duration.coerceAtLeast(1L) }) else null
                 )
             }
         }
-        Spacer(Modifier.height(DockH + 16.dp + 12.dp))
+        Spacer(Modifier.height(DockH + 12.dp + 12.dp))
     }
 }
 
@@ -497,7 +549,7 @@ fun SettingsScreen(vm: PlayerViewModel, onBack: () -> Unit) {
             Text("Hide tracks shorter than", color = Color.White, fontSize = 12.sp)
             ChipRow(listOf("Off" to 0, "30 s" to 30, "60 s" to 60), vm.minSeconds) { vm.changeMinSeconds(it) }
         }
-        Text("Glass Player 1.0", color = Color.White.copy(0.4f), fontSize = 9.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Text("$APP_NAME 1.0", color = Color.White.copy(0.4f), fontSize = 9.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
         Spacer(Modifier.height(16.dp))
     }
 }

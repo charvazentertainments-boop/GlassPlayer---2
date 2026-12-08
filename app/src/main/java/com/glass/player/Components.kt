@@ -1,7 +1,6 @@
 package com.glass.player
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -27,8 +26,10 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.*
 import androidx.media3.common.Player
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Fine matte grain (white + black specks) that gives the glass its "frosted" feel. */
@@ -158,22 +160,13 @@ fun Backdrop(bitmap: Bitmap?) {
 @Composable
 fun Cover(song: Song, modifier: Modifier, shape: Shape) {
     val ctx = LocalContext.current
-    var bmp by remember(song.id) { mutableStateOf(CoverLoader.peek(song.id)) }
-    val fallback = remember(ctx) {
-        runCatching {
-            ctx.assets.open("no_cover.png").use { stream ->
-                BitmapFactory.decodeStream(stream)?.asImageBitmap()
-            }
-        }.getOrNull()
-    }
-    LaunchedEffect(song.id) { if (bmp == null) bmp = CoverLoader.load(ctx, song) }
+    var bmp by remember(song.id, song.coverPath) { mutableStateOf(CoverLoader.peek(song.id)) }
+    LaunchedEffect(song.id, song.coverPath) { if (bmp == null) bmp = CoverLoader.load(ctx, song) }
     Box(modifier.clip(shape)) {
         val b = bmp
         if (b != null) {
             val img = remember(b) { b.asImageBitmap() }
             Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else if (fallback != null) {
-            Image(fallback, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(Icons.Rounded.MusicNote, null, Modifier.fillMaxSize(0.34f), tint = Color.White.copy(0.5f))
@@ -183,14 +176,16 @@ fun Cover(song: Song, modifier: Modifier, shape: Shape) {
 }
 
 /**
- * Proportions measured from the reference: corner = 11% of width, text strip = 27% of width,
- * cover padding = 2.4% of width. t = 0 -> cover fills the card, t = 1 -> cover shrinks up + text.
+ * Proportions measured from the reference: corner = 11% of width, text strip = 27% of width.
+ * The cover is always inset from the card edges. t = 0 -> no text, t = 1 -> text strip below the cover.
+ * progress != null draws a thin white line along the card outline (clockwise from top centre).
  */
 @Composable
 fun SongCard(
     song: Song, t: Float, modifier: Modifier = Modifier,
     title: String = song.title, subtitle: String = song.artist,
-    origin: () -> Offset = { Offset.Zero }
+    origin: () -> Offset = { Offset.Zero },
+    progress: (() -> Float)? = null
 ) {
     val bd = LocalBackdrop.current
     BoxWithConstraints(modifier) {
@@ -199,7 +194,7 @@ fun SongCard(
         val corner = w * 0.11f
         val shape = RoundedCornerShape(corner)
         val strip = maxOf(w * 0.27f, 19.dp)
-        val pad = w * 0.024f * t
+        val pad = w * 0.03f
         val coverH = h - strip * t
         val titleSp = maxOf(w.value * 0.082f, 8f)
         val subSp = maxOf(w.value * 0.055f, 6.5f)
@@ -236,7 +231,7 @@ fun SongCard(
         ) {
             Cover(
                 song, Modifier.padding(pad).fillMaxWidth().height(coverH - pad * 2),
-                RoundedCornerShape(lerp(corner, corner * 0.82f, t))
+                RoundedCornerShape(corner * 0.75f)
             )
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -255,6 +250,35 @@ fun SongCard(
             }
         }
         Box(Modifier.fillMaxSize().border(1.dp, rim, shape))
+        if (progress != null) {
+            Canvas(Modifier.fillMaxSize()) {
+                val f = progress().coerceIn(0f, 1f)
+                if (f > 0.001f) {
+                    val sw = 2.dp.toPx()
+                    val inset = sw / 2f
+                    val wd = size.width - sw
+                    val ht = size.height - sw
+                    val r = (corner.toPx() - inset).coerceAtLeast(1f)
+                    val path = Path().apply {
+                        moveTo(inset + wd / 2f, inset)
+                        lineTo(inset + wd - r, inset)
+                        arcTo(Rect(inset + wd - 2 * r, inset, inset + wd, inset + 2 * r), -90f, 90f, false)
+                        lineTo(inset + wd, inset + ht - r)
+                        arcTo(Rect(inset + wd - 2 * r, inset + ht - 2 * r, inset + wd, inset + ht), 0f, 90f, false)
+                        lineTo(inset + r, inset + ht)
+                        arcTo(Rect(inset, inset + ht - 2 * r, inset + 2 * r, inset + ht), 90f, 90f, false)
+                        lineTo(inset, inset + r)
+                        arcTo(Rect(inset, inset, inset + 2 * r, inset + 2 * r), 180f, 90f, false)
+                        close()
+                    }
+                    val pm = PathMeasure()
+                    pm.setPath(path, false)
+                    val seg = Path()
+                    pm.getSegment(0f, pm.length * f, seg, true)
+                    drawPath(seg, Color.White, style = Stroke(sw, cap = StrokeCap.Round))
+                }
+            }
+        }
     }
 }
 
@@ -288,13 +312,25 @@ fun ControlPanel(vm: PlayerViewModel, modifier: Modifier = Modifier) {
     }
 }
 
+/** Shared look of the seek and volume bars: white line up to the value, round thumb. */
+@Composable
+private fun LineBar(modifier: Modifier, frac: Float) {
+    Canvas(modifier) {
+        val y = size.height / 2
+        val x = size.width * frac.coerceIn(0f, 1f)
+        val r = 5.dp.toPx()
+        if (x > 0f) drawLine(Color.White, Offset(0f, y), Offset(x, y), 2.dp.toPx(), StrokeCap.Round)
+        drawCircle(Color.White, r, Offset(x.coerceIn(r, size.width - r), y))
+    }
+}
+
 /** Played part = white line, unplayed part invisible but still tappable / draggable. */
 @Composable
 fun SeekBar(vm: PlayerViewModel, modifier: Modifier = Modifier) {
     var drag by remember { mutableStateOf<Float?>(null) }
     val frac = drag ?: (vm.position.toFloat() / vm.duration.coerceAtLeast(1L))
     Row(modifier.fillMaxWidth().height(24.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(fmt(vm.position), color = Color.White.copy(0.85f), fontSize = 9.sp)
+        Text(fmt(vm.position), color = Color.White.copy(0.85f), fontSize = 9.sp, modifier = Modifier.width(26.dp))
         Box(
             Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp)
                 .pointerInput(Unit) { detectTapGestures { vm.seekFraction(it.x / size.width) } }
@@ -306,50 +342,40 @@ fun SeekBar(vm: PlayerViewModel, modifier: Modifier = Modifier) {
                         onHorizontalDrag = { change, _ -> drag = (change.position.x / size.width).coerceIn(0f, 1f) }
                     )
                 }
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val y = size.height / 2
-                val x = size.width * frac.coerceIn(0f, 1f)
-                val r = 5.dp.toPx()
-                if (x > 0f) drawLine(Color.White, Offset(0f, y), Offset(x, y), 2.dp.toPx(), StrokeCap.Round)
-                drawCircle(Color.White, r, Offset(x.coerceIn(r, size.width - r), y))
-            }
-        }
-        Text(fmt(vm.duration), color = Color.White.copy(0.85f), fontSize = 9.sp)
+        ) { LineBar(Modifier.fillMaxSize(), frac) }
+        Text(fmt(vm.duration), color = Color.White.copy(0.85f), fontSize = 9.sp,
+            modifier = Modifier.width(26.dp), textAlign = TextAlign.End)
     }
 }
 
-/** Volume line, visually matched to the seek line; tap or drag to change player volume. */
+/** Appears under the seek bar while the volume changes, then fades away. Same graphics as the seek bar. */
 @Composable
 fun VolumeBar(vm: PlayerViewModel, modifier: Modifier = Modifier) {
     var drag by remember { mutableStateOf<Float?>(null) }
-    val frac = (drag ?: vm.volume).coerceIn(0f, 1f)
-
-    Row(modifier.fillMaxWidth().height(20.dp), verticalAlignment = Alignment.CenterVertically) {
-        // Keep the thumb aligned with the seek track between its time labels.
-        Spacer(Modifier.width(30.dp))
+    val frac = drag ?: vm.volume
+    Row(modifier.fillMaxWidth().height(24.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(26.dp), Alignment.CenterStart) {
+            Icon(
+                if (frac <= 0.01f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, "Volume",
+                Modifier.size(13.dp), tint = Color.White.copy(0.85f)
+            )
+        }
         Box(
             Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp)
-                .pointerInput(Unit) { detectTapGestures { vm.changeVolume(it.x / size.width) } }
+                .pointerInput(Unit) { detectTapGestures { vm.setVolume(it.x / size.width) } }
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
-                        onDragStart = { drag = (it.x / size.width).coerceIn(0f, 1f) },
-                        onDragEnd = { drag?.let { value -> vm.changeVolume(value) }; drag = null },
+                        onDragStart = { val f = (it.x / size.width).coerceIn(0f, 1f); drag = f; vm.setVolume(f) },
+                        onDragEnd = { drag = null },
                         onDragCancel = { drag = null },
                         onHorizontalDrag = { change, _ ->
-                            drag = (change.position.x / size.width).coerceIn(0f, 1f)
+                            val f = (change.position.x / size.width).coerceIn(0f, 1f)
+                            drag = f; vm.setVolume(f)
                         }
                     )
                 }
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val y = size.height / 2
-                val x = size.width * frac
-                val r = 5.dp.toPx()
-                if (x > 0f) drawLine(Color.White, Offset(0f, y), Offset(x, y), 2.dp.toPx(), StrokeCap.Round)
-                drawCircle(Color.White, r, Offset(x.coerceIn(r, size.width - r), y))
-            }
-        }
-        Spacer(Modifier.width(30.dp))
+        ) { LineBar(Modifier.fillMaxSize(), frac) }
+        Text("${(frac * 100).roundToInt()}", color = Color.White.copy(0.85f), fontSize = 9.sp,
+            modifier = Modifier.width(26.dp), textAlign = TextAlign.End)
     }
 }

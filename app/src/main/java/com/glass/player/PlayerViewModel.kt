@@ -474,7 +474,9 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val path = withContext(Dispatchers.IO) { saveImage(uri, File(app.filesDir, "profile_${System.currentTimeMillis()}.jpg"), 512, true) }
             if (path != null) {
-                File(app.filesDir).listFiles()?.filter { it.name.startsWith("profile_") && it.absolutePath != path }?.forEach { it.delete() }
+                app.filesDir.listFiles()
+                ?.filter { it.name.startsWith("profile_") && it.absolutePath != path }
+                ?.forEach { it.delete() }
                 prefs.profilePhoto = path
                 profilePhotoPath = path
                 profilePhotoVer++

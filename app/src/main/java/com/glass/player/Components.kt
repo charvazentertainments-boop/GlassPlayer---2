@@ -434,15 +434,15 @@ fun VolumeBar(vm: PlayerViewModel, modifier: Modifier = Modifier) {
         }
         Box(
             Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp)
-                .pointerInput(Unit) { detectTapGestures { vm.setVolume(it.x / size.width) } }
+                .pointerInput(Unit) { detectTapGestures { vm.updateVolume(it.x / size.width) } }
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
-                        onDragStart = { val f = (it.x / size.width).coerceIn(0f, 1f); drag = f; vm.setVolume(f) },
+                        onDragStart = { val f = (it.x / size.width).coerceIn(0f, 1f); drag = f; vm.updateVolume(f) },
                         onDragEnd = { drag = null },
                         onDragCancel = { drag = null },
                         onHorizontalDrag = { change, _ ->
                             val f = (change.position.x / size.width).coerceIn(0f, 1f)
-                            drag = f; vm.setVolume(f)
+                            drag = f; vm.updateVolume(f)
                         }
                     )
                 }

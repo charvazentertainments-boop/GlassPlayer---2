@@ -10,12 +10,21 @@ import android.os.Build
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
 
 data class Song(
     val id: Long,
@@ -40,6 +49,8 @@ data class Song(
             ).build()
     }
 }
+
+fun emptySong(key: Long) = Song(-1000L - key, "", "", "", 0L, 0L, Uri.EMPTY)
 
 class Prefs(ctx: Context) {
     private val sp = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
@@ -82,8 +93,30 @@ class Prefs(ctx: Context) {
     var repeatMode: Int
         get() = sp.getInt("repeatMode", 0)
         set(v) { sp.edit().putInt("repeatMode", v).apply() }
+
+    // ---- list preferences ----
+    /** 0 = cards, 1 = rows without images */
+    var viewMode: Int
+        get() = sp.getInt("viewMode", 0)
+        set(v) { sp.edit().putInt("viewMode", v).apply() }
+    /** 0 = A-Z, 1 = recently played, 2 = most played */
+    var sortMode: Int
+        get() = sp.getInt("sortMode", 0)
+        set(v) { sp.edit().putInt("sortMode", v).apply() }
+
+    // ---- profile / lock screen ----
+    var profileName: String
+        get() = sp.getString("profileName", "") ?: ""
+        set(v) { sp.edit().putString("profileName", v).apply() }
+    var profilePhoto: String
+        get() = sp.getString("profilePhoto", "") ?: ""
+        set(v) { sp.edit().putString("profilePhoto", v).apply() }
+    var lockScreen: Boolean
+        get() = sp.getBoolean("lockScreen", false)
+        set(v) { sp.edit().putBoolean("lockScreen", v).apply() }
 }
 
+// ============================================================ song edits
 /** User edits of a song: title / artist / album text and a custom cover image file. */
 data class Override(
     val title: String? = null,
@@ -114,6 +147,15 @@ class OverrideStore(ctx: Context) {
 
     fun put(id: Long, o: Override) {
         if (o.isEmpty) map.remove(id) else map[id] = o
+        save()
+    }
+
+    fun purge(ids: Set<Long>) {
+        ids.forEach { map.remove(it) }
+        save()
+    }
+
+    private fun save() {
         val root = JSONObject()
         for ((k, v) in map) {
             val j = JSONObject()
@@ -135,6 +177,173 @@ class OverrideStore(ctx: Context) {
     }
 }
 
+// ============================================================ playlists
+data class Playlist(val id: Long, val name: String, val songIds: List<Long>)
+
+class PlaylistStore(ctx: Context) {
+    private val sp = ctx.getSharedPreferences("playlists", Context.MODE_PRIVATE)
+    var lists by mutableStateOf<List<Playlist>>(emptyList()); private set
+
+    init {
+        try {
+            val arr = JSONArray(sp.getString("data", "[]") ?: "[]")
+            lists = (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val ids = o.getJSONArray("s")
+                Playlist(o.getLong("id"), o.getString("n"), (0 until ids.length()).map { ids.getLong(it) })
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun commit(l: List<Playlist>) {
+        lists = l
+        val arr = JSONArray()
+        for (p in l) {
+            val o = JSONObject()
+            o.put("id", p.id)
+            o.put("n", p.name)
+            val ids = JSONArray()
+            p.songIds.forEach { ids.put(it) }
+            o.put("s", ids)
+            arr.put(o)
+        }
+        sp.edit().putString("data", arr.toString()).apply()
+    }
+
+    fun create(name: String, songIds: List<Long> = emptyList()): Long {
+        val id = System.currentTimeMillis()
+        commit(lists + Playlist(id, name.trim(), songIds.distinct()))
+        return id
+    }
+
+    fun rename(id: Long, name: String) = commit(lists.map { if (it.id == id) it.copy(name = name.trim()) else it })
+    fun delete(id: Long) = commit(lists.filter { it.id != id })
+    fun add(id: Long, ids: List<Long>) =
+        commit(lists.map { if (it.id == id) it.copy(songIds = (it.songIds + ids).distinct()) else it })
+    fun remove(id: Long, ids: Set<Long>) =
+        commit(lists.map { if (it.id == id) it.copy(songIds = it.songIds.filter { s -> s !in ids }) else it })
+    fun purge(ids: Set<Long>) = commit(lists.map { it.copy(songIds = it.songIds.filter { s -> s !in ids }) })
+}
+
+// ============================================================ listening statistics
+class SongStat(var count: Int = 0, var last: Long = 0L, var ms: Long = 0L)
+
+class StatsStore(ctx: Context) {
+    private val sp = ctx.getSharedPreferences("stats", Context.MODE_PRIVATE)
+    val songs = HashMap<Long, SongStat>()
+    var totalMs = 0L
+    var totalPlays = 0
+    private val days = HashMap<String, Long>()
+    private var dirty = false
+    private val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+    init {
+        try {
+            val root = JSONObject(sp.getString("data", "{}") ?: "{}")
+            totalMs = root.optLong("total", 0L)
+            totalPlays = root.optInt("plays", 0)
+            root.optJSONObject("days")?.let { d -> for (k in d.keys()) days[k] = d.getLong(k) }
+            root.optJSONObject("songs")?.let { s ->
+                for (k in s.keys()) {
+                    val a = s.getJSONArray(k)
+                    songs[k.toLong()] = SongStat(a.getInt(0), a.getLong(1), a.getLong(2))
+                }
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun stat(id: Long) = songs.getOrPut(id) { SongStat() }
+    private fun today() = fmt.format(Date())
+
+    fun addListen(id: Long, ms: Long) {
+        stat(id).ms += ms
+        totalMs += ms
+        val t = today()
+        days[t] = (days[t] ?: 0L) + ms
+        dirty = true
+    }
+
+    fun addPlay(id: Long) { stat(id).count++; totalPlays++; dirty = true }
+    fun markStart(id: Long) { stat(id).last = System.currentTimeMillis(); dirty = true }
+
+    fun todayMs(): Long = days[today()] ?: 0L
+
+    fun weekMs(): Long {
+        val cal = Calendar.getInstance()
+        var sum = 0L
+        for (i in 0 until 7) {
+            sum += days[fmt.format(cal.time)] ?: 0L
+            cal.add(Calendar.DAY_OF_YEAR, -1)
+        }
+        return sum
+    }
+
+    fun purge(ids: Set<Long>) { ids.forEach { songs.remove(it) }; dirty = true; save() }
+
+    fun save() {
+        if (!dirty) return
+        dirty = false
+        try {
+            val root = JSONObject()
+            root.put("total", totalMs)
+            root.put("plays", totalPlays)
+            val d = JSONObject()
+            val keep = days.keys.sortedDescending().take(60)
+            keep.forEach { d.put(it, days[it]) }
+            root.put("days", d)
+            val s = JSONObject()
+            for ((k, v) in songs) s.put(k.toString(), JSONArray().put(v.count).put(v.last).put(v.ms))
+            root.put("songs", s)
+            sp.edit().putString("data", root.toString()).apply()
+        } catch (e: Exception) {
+        }
+    }
+}
+
+// ============================================================ per-song equalizer
+data class EqProfile(val enabled: Boolean, val levels: List<Int>, val bass: Int, val virt: Int)
+
+class EqStore(ctx: Context) {
+    private val sp = ctx.getSharedPreferences("eqsong", Context.MODE_PRIVATE)
+    private val map = HashMap<Long, EqProfile>()
+    var ids by mutableStateOf<Set<Long>>(emptySet()); private set
+
+    init {
+        try {
+            val root = JSONObject(sp.getString("data", "{}") ?: "{}")
+            for (k in root.keys()) {
+                val j = root.getJSONObject(k)
+                val l = j.getJSONArray("l")
+                map[k.toLong()] = EqProfile(j.getBoolean("e"), (0 until l.length()).map { l.getInt(it) }, j.getInt("b"), j.getInt("v"))
+            }
+            ids = map.keys.toSet()
+        } catch (e: Exception) {
+        }
+    }
+
+    fun get(id: Long): EqProfile? = map[id]
+    fun has(id: Long): Boolean = id in ids
+    fun put(id: Long, p: EqProfile) { map[id] = p; save() }
+    fun remove(id: Long) { map.remove(id); save() }
+
+    private fun save() {
+        ids = map.keys.toSet()
+        val root = JSONObject()
+        for ((k, p) in map) {
+            val j = JSONObject()
+            j.put("e", p.enabled)
+            j.put("l", JSONArray(p.levels))
+            j.put("b", p.bass)
+            j.put("v", p.virt)
+            root.put(k.toString(), j)
+        }
+        sp.edit().putString("data", root.toString()).apply()
+    }
+}
+
+// ============================================================ library + covers
 object MusicRepository {
     fun load(ctx: Context, minMs: Long): List<Song> {
         val out = ArrayList<Song>()
@@ -167,28 +376,31 @@ object MusicRepository {
 }
 
 object CoverLoader {
-    private val cache = object : LruCache<Long, Bitmap>(40 * 1024 * 1024) {
+    private const val TARGET = 360
+    private val cache = object : LruCache<Long, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap): Int = value.byteCount
     }
+    // only a few covers are decoded at the same time, so fast scrolling never floods the device
+    private val dispatcher = Executors.newFixedThreadPool(3).asCoroutineDispatcher()
     private var noCover: Bitmap? = null
     private var noCoverTried = false
 
     fun peek(id: Long): Bitmap? = cache.get(id)
     fun invalidate(id: Long) { cache.remove(id) }
 
-    suspend fun load(ctx: Context, s: Song): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun load(ctx: Context, s: Song): Bitmap? = withContext(dispatcher) {
         cache.get(s.id) ?: run {
             var b: Bitmap? = null
             val custom = s.coverPath
             if (custom != null) b = decodeFile(custom)
-            if (b == null && Build.VERSION.SDK_INT >= 29) {
+            if (b == null && s.uri != Uri.EMPTY && Build.VERSION.SDK_INT >= 29) {
                 b = try {
-                    ctx.contentResolver.loadThumbnail(s.uri, Size(480, 480), null)
+                    ctx.contentResolver.loadThumbnail(s.uri, Size(TARGET, TARGET), null)
                 } catch (e: Exception) {
                     null
                 }
             }
-            if (b == null) b = embedded(ctx, s)
+            if (b == null && s.uri != Uri.EMPTY) b = embedded(ctx, s)
             if (b == null) b = noCover(ctx)   // assets/no_cover.png
             b?.also { cache.put(s.id, it) }
         }
@@ -196,7 +408,7 @@ object CoverLoader {
 
     private fun sampleFor(w: Int, h: Int): Int {
         var s = 1
-        while (w / (s * 2) >= 480 && h / (s * 2) >= 480) s *= 2
+        while (w / (s * 2) >= TARGET && h / (s * 2) >= TARGET) s *= 2
         return s
     }
 

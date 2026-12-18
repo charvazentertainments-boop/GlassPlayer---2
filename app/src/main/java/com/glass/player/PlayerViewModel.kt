@@ -1,12 +1,17 @@
 package com.glass.player
 
 import android.app.Application
+import android.app.RecoverableSecurityException
 import android.content.ComponentName
 import android.content.Context
+import android.content.IntentSender
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -25,7 +30,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+
+class StatsSnapshot(
+    val totalMs: Long, val todayMs: Long, val weekMs: Long,
+    val plays: Int, val songsPlayed: Int, val top: List<Pair<Song, Long>>
+)
 
 class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
     private val prefs = Prefs(app)
@@ -33,12 +45,16 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
     private val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     val player = PlayerHolder.get(app)
     val fx: AudioFx = PlayerHolder.fx
+    val eqStore: EqStore = PlayerHolder.eqStore
+    private val stats: StatsStore = PlayerHolder.stats
+    private val playlistStore = PlaylistStore(app)
 
     var allSongs by mutableStateOf<List<Song>>(emptyList()); private set
     var queue by mutableStateOf<List<Song>>(emptyList()); private set
     /** Bumped whenever the whole queue is replaced (the carousel restarts on it). */
     var queueVersion by mutableIntStateOf(0); private set
     private var queueIsAll = true
+    var activePlaylistId by mutableStateOf<Long?>(null); private set
     var index by mutableIntStateOf(0); private set
     var isPlaying by mutableStateOf(false); private set
     var shuffle by mutableStateOf(false); private set
@@ -53,11 +69,21 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
     var minSeconds by mutableIntStateOf(prefs.minSeconds); private set
     var volume by mutableFloatStateOf(0f); private set
     var volumeTick by mutableIntStateOf(0); private set
+    var viewMode by mutableIntStateOf(prefs.viewMode); private set
+    var sortMode by mutableIntStateOf(prefs.sortMode); private set
+    var profileName by mutableStateOf(prefs.profileName); private set
+    var profilePhotoPath by mutableStateOf(prefs.profilePhoto); private set
+    var profilePhotoVer by mutableIntStateOf(0); private set
+    var lockScreenOn by mutableStateOf(prefs.lockScreen); private set
+
+    val playlists: List<Playlist> get() = playlistStore.lists
 
     private var originals: Map<Long, Song> = emptyMap()
     private val dirty = HashSet<Long>()
     private var sleepJob: Job? = null
     private var controller: ListenableFuture<MediaController>? = null
+    private var pendingDelete: List<Song> = emptyList()
+    private var deleteLauncher: ((IntentSender) -> Unit)? = null
 
     private val listener = object : Player.Listener {
         override fun onEvents(p: Player, events: Player.Events) { syncState() }
@@ -83,6 +109,8 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun toast(msg: String) = Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
+
     // ---------------------------------------------------------------- state sync / resume
     private fun syncState() {
         val playing = player.isPlaying
@@ -107,7 +135,7 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         prefs.wasPlaying = player.playWhenReady
     }
 
-    fun saveStateNow() = saveState()
+    fun saveStateNow() { saveState(); stats.save() }
 
     private fun loadCover() {
         val s = queue.getOrNull(index)
@@ -118,11 +146,25 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------------------------------------------------------------- library
+    private fun sortSongs(list: List<Song>): List<Song> = when (sortMode) {
+        1 -> list.sortedWith(
+            compareByDescending<Song> { stats.songs[it.id]?.last ?: 0L }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+        )
+        2 -> list.sortedWith(
+            compareByDescending<Song> { stats.songs[it.id]?.count ?: 0 }
+                .thenByDescending { stats.songs[it.id]?.ms ?: 0L }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+        )
+        else -> list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+    }
+
     fun loadSongs() {
         viewModelScope.launch {
             val raw = withContext(Dispatchers.IO) { MusicRepository.load(app, minSeconds * 1000L) }
             originals = raw.associateBy { it.id }
-            val list = raw.map { overrides.apply(it) }
+            val list = sortSongs(raw.map { overrides.apply(it) })
             val curId = queue.getOrNull(index)?.id
             allSongs = list
             when {
@@ -179,20 +221,9 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun toggle() { if (player.isPlaying) player.pause() else player.play() }
-
-    fun next() {
-        if (player.hasNextMediaItem()) player.seekToNextMediaItem()
-        else player.seekTo(if (player.shuffleModeEnabled) (0 until player.mediaItemCount).random() else 0, 0L)
-        player.play()
-    }
-
-    fun prev() {
-        if (player.currentPosition > 3000) player.seekTo(0)
-        else if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
-        else player.seekTo(player.mediaItemCount - 1, 0L)
-        player.play()
-    }
+    fun toggle() = PlayerHolder.toggle()
+    fun next() = PlayerHolder.next()
+    fun prev() = PlayerHolder.prev()
 
     fun toggleShuffle() { player.shuffleModeEnabled = !player.shuffleModeEnabled }
     fun cycleRepeat() {
@@ -208,13 +239,132 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         player.seekTo(p); position = p
     }
 
-    fun playGroup(songs: List<Song>) { queueIsAll = false; setQueue(songs, 0, true) }
+    fun playGroup(songs: List<Song>, playlistId: Long? = null) {
+        queueIsAll = false
+        activePlaylistId = playlistId
+        setQueue(songs, 0, true)
+    }
 
     fun showAll() {
         if (queueIsAll) return
         val cur = queue.getOrNull(index)?.id
         queueIsAll = true
-        setQueue(allSongs, allSongs.indexOfFirst { it.id == cur }.coerceAtLeast(0), player.isPlaying)
+        activePlaylistId = null
+        setQueue(allSongs, allSongs.indexOfFirst { it.id == cur }.coerceAtLeast(0), player.isPlaying, player.currentPosition)
+    }
+
+    fun playNext(songs: List<Song>) {
+        PlayerHolder.playNext(songs.map { it.id })
+        toast(if (songs.size == 1) "Will play next" else "${songs.size} songs will play next")
+    }
+
+    // ---------------------------------------------------------------- view / sort
+    fun changeViewMode(m: Int) { viewMode = m; prefs.viewMode = m }
+
+    fun changeSort(mode: Int) {
+        sortMode = mode
+        prefs.sortMode = mode
+        allSongs = sortSongs(allSongs)
+        if (queueIsAll && allSongs.isNotEmpty()) {
+            val cur = queue.getOrNull(index)?.id
+            setQueue(allSongs, allSongs.indexOfFirst { it.id == cur }.coerceAtLeast(0), player.isPlaying, player.currentPosition)
+        }
+    }
+
+    // ---------------------------------------------------------------- playlists
+    fun songsOf(p: Playlist): List<Song> {
+        val m = allSongs.associateBy { it.id }
+        return p.songIds.mapNotNull { m[it] }
+    }
+
+    fun playPlaylist(p: Playlist) {
+        val s = songsOf(p)
+        if (s.isEmpty()) toast("Playlist is empty") else playGroup(s, p.id)
+    }
+
+    fun createPlaylist(name: String, songs: List<Song> = emptyList()) {
+        if (name.isBlank()) return
+        playlistStore.create(name, songs.map { it.id })
+        toast("Playlist created")
+    }
+
+    fun addToPlaylist(id: Long, songs: List<Song>) {
+        playlistStore.add(id, songs.map { it.id })
+        toast("Added to playlist")
+    }
+
+    fun renamePlaylist(id: Long, name: String) { if (name.isNotBlank()) playlistStore.rename(id, name) }
+
+    fun deletePlaylist(id: Long) {
+        playlistStore.delete(id)
+        if (activePlaylistId == id) showAll()
+    }
+
+    fun removeFromActivePlaylist(songs: List<Song>) {
+        val id = activePlaylistId ?: return
+        playlistStore.remove(id, songs.map { it.id }.toSet())
+        val pl = playlistStore.lists.firstOrNull { it.id == id }
+        val newQ = if (pl == null) emptyList() else songsOf(pl)
+        if (newQ.isEmpty()) { showAll(); return }
+        val cur = queue.getOrNull(index)?.id
+        setQueue(newQ, newQ.indexOfFirst { it.id == cur }.coerceAtLeast(0), player.isPlaying, player.currentPosition)
+    }
+
+    // ---------------------------------------------------------------- delete from device
+    fun requestDelete(songs: List<Song>, launch: (IntentSender) -> Unit) {
+        if (songs.isEmpty()) return
+        pendingDelete = songs
+        deleteLauncher = launch
+        if (Build.VERSION.SDK_INT >= 30) {
+            launch(MediaStore.createDeleteRequest(app.contentResolver, songs.map { it.uri }).intentSender)
+        } else deleteLegacy()
+    }
+
+    private fun deleteLegacy() {
+        val done = ArrayList<Song>()
+        val left = ArrayList<Song>(pendingDelete)
+        for (s in pendingDelete) {
+            try {
+                if (app.contentResolver.delete(s.uri, null, null) > 0) { done += s; left.remove(s) }
+            } catch (e: SecurityException) {
+                if (Build.VERSION.SDK_INT >= 29 && e is RecoverableSecurityException) {
+                    pendingDelete = left
+                    applyDeleted(done)
+                    deleteLauncher?.invoke(e.userAction.actionIntent.intentSender)
+                    return
+                }
+                left.remove(s)
+            }
+        }
+        pendingDelete = emptyList()
+        applyDeleted(done)
+    }
+
+    fun onDeleteResult(ok: Boolean) {
+        if (!ok) { pendingDelete = emptyList(); return }
+        if (Build.VERSION.SDK_INT >= 30) {
+            val d = pendingDelete
+            pendingDelete = emptyList()
+            applyDeleted(d)
+        } else deleteLegacy()
+    }
+
+    private fun applyDeleted(deleted: List<Song>) {
+        if (deleted.isEmpty()) return
+        val ids = deleted.map { it.id }.toSet()
+        for (i in player.mediaItemCount - 1 downTo 0) {
+            if (player.getMediaItemAt(i).mediaId.toLongOrNull() in ids) player.removeMediaItem(i)
+        }
+        allSongs = allSongs.filter { it.id !in ids }
+        queue = queue.filter { it.id !in ids }
+        index = player.currentMediaItemIndex.coerceIn(0, max(queue.lastIndex, 0))
+        queueVersion++
+        PlayerHolder.nextQueue.removeAll(ids)
+        playlistStore.purge(ids)
+        overrides.purge(ids)
+        stats.purge(ids)
+        loadCover()
+        toast(if (deleted.size == 1) "Song deleted" else "${deleted.size} songs deleted")
     }
 
     // ---------------------------------------------------------------- volume
@@ -255,8 +405,11 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun setCover(song: Song, uri: Uri) {
         viewModelScope.launch {
-            val path = withContext(Dispatchers.IO) { saveCover(song.id, uri) }
-            if (path != null) updateOverride(song.id) { it.copy(cover = path) }
+            val path = withContext(Dispatchers.IO) { saveImage(uri, File(File(app.filesDir, "covers").apply { mkdirs() }, "${song.id}_${System.currentTimeMillis()}.jpg"), 1024, false) }
+            if (path != null) {
+                File(app.filesDir, "covers").listFiles()?.filter { it.name.startsWith("${song.id}_") && it.absolutePath != path }?.forEach { it.delete() }
+                updateOverride(song.id) { it.copy(cover = path) }
+            }
         }
     }
 
@@ -265,20 +418,22 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         updateOverride(song.id) { it.copy(cover = null) }
     }
 
-    private fun saveCover(id: Long, uri: Uri): String? = try {
-        val dir = File(app.filesDir, "covers").apply { mkdirs() }
+    /** Decodes [uri], optionally centre-crops to a square, and stores it as JPEG. Returns the path. */
+    private fun saveImage(uri: Uri, out: File, maxSide: Int, square: Boolean): String? = try {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
         var s = 1
-        while (o.outWidth / (s * 2) >= 1024 && o.outHeight / (s * 2) >= 1024) s *= 2
+        while (o.outWidth / (s * 2) >= maxSide && o.outHeight / (s * 2) >= maxSide) s *= 2
         val bmp = app.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = s })
         }
         if (bmp == null) null else {
-            dir.listFiles()?.filter { it.name.startsWith("${id}_") }?.forEach { it.delete() }
-            val f = File(dir, "${id}_${System.currentTimeMillis()}.jpg")
-            f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-            f.absolutePath
+            val fin = if (square) {
+                val side = min(bmp.width, bmp.height)
+                Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
+            } else bmp
+            out.outputStream().use { fin.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            out.absolutePath
         }
     } catch (e: Exception) {
         null
@@ -312,10 +467,39 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------------------------------------------------------------- profile
+    fun changeProfileName(n: String) { profileName = n.trim(); prefs.profileName = profileName }
+
+    fun setProfilePhoto(uri: Uri) {
+        viewModelScope.launch {
+            val path = withContext(Dispatchers.IO) { saveImage(uri, File(app.filesDir, "profile_${System.currentTimeMillis()}.jpg"), 512, true) }
+            if (path != null) {
+                File(app.filesDir).listFiles()?.filter { it.name.startsWith("profile_") && it.absolutePath != path }?.forEach { it.delete() }
+                prefs.profilePhoto = path
+                profilePhotoPath = path
+                profilePhotoVer++
+            }
+        }
+    }
+
+    fun statsSnapshot(): StatsSnapshot {
+        val byId = allSongs.associateBy { it.id }
+        val top = stats.songs.entries
+            .filter { it.value.ms > 0 && byId.containsKey(it.key) }
+            .sortedByDescending { it.value.ms }
+            .take(10)
+            .map { byId.getValue(it.key) to it.value.ms }
+        return StatsSnapshot(
+            stats.totalMs, stats.todayMs(), stats.weekMs(), stats.totalPlays,
+            stats.songs.count { it.value.count > 0 }, top
+        )
+    }
+
     // ---------------------------------------------------------------- settings
     fun changeSpeed(s: Float) { speed = s; prefs.speed = s; player.setPlaybackSpeed(s) }
     fun changeSkipSilence(b: Boolean) { skipSilence = b; prefs.skipSilence = b; player.setSkipSilenceEnabled(b) }
     fun changeMinSeconds(s: Int) { minSeconds = s; prefs.minSeconds = s; loadSongs() }
+    fun changeLockScreen(b: Boolean) { lockScreenOn = b; prefs.lockScreen = b }
     fun changeSleep(min: Int) {
         sleepJob?.cancel()
         sleepMinutes = min
@@ -328,6 +512,7 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         saveState()
+        stats.save()
         player.removeListener(listener)
         controller?.let { MediaController.releaseFuture(it) }
         super.onCleared()

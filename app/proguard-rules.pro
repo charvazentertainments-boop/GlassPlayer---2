@@ -1,0 +1,3 @@
+-ignorewarnings
+-keep class com.glass.player.** { *; }
+-keep class androidx.media3.** { *; }

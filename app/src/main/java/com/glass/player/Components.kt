@@ -1,6 +1,7 @@
 package com.glass.player
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -175,55 +176,58 @@ fun Cover(song: Song, modifier: Modifier, shape: Shape) {
     }
 }
 
+private val CardRim = Brush.linearGradient(listOf(Color.White.copy(0.5f), Color.White.copy(0.10f)))
+private val TextShadow = TextStyle(shadow = Shadow(Color.Black.copy(0.30f), Offset(0f, 1f), 3f))
+
 /**
  * Proportions measured from the reference: corner = 11% of width, text strip = 27% of width.
  * The cover is always inset from the card edges. t = 0 -> no text, t = 1 -> text strip below the cover.
+ * [w]/[h] are only used for the proportions (the caller sets the real size on [modifier]).
+ * [opaque] = frosted body that shows a copy of the blurred background (needed only where cards overlap).
  * progress != null draws a thin white line along the card outline (clockwise from top centre).
  */
 @Composable
 fun SongCard(
-    song: Song, t: Float, modifier: Modifier = Modifier,
+    song: Song, t: Float, w: Dp, h: Dp, modifier: Modifier = Modifier,
     title: String = song.title, subtitle: String = song.artist,
+    opaque: Boolean = false,
     origin: () -> Offset = { Offset.Zero },
     progress: (() -> Float)? = null
 ) {
     val bd = LocalBackdrop.current
-    BoxWithConstraints(modifier) {
-        val w = maxWidth
-        val h = maxHeight
-        val corner = w * 0.11f
-        val shape = RoundedCornerShape(corner)
-        val strip = maxOf(w * 0.27f, 19.dp)
-        val pad = w * 0.03f
-        val coverH = h - strip * t
-        val titleSp = maxOf(w.value * 0.082f, 8f)
-        val subSp = maxOf(w.value * 0.055f, 6.5f)
-        val shadow = TextStyle(shadow = Shadow(Color.Black.copy(0.30f), Offset(0f, 1f), 3f))
-        val rim = Brush.linearGradient(listOf(Color.White.copy(0.5f), Color.White.copy(0.10f)))
+    val corner = w * 0.11f
+    val shape = RoundedCornerShape(corner)
+    val strip = maxOf(w * 0.27f, 19.dp)
+    val pad = w * 0.03f
+    val coverH = h - strip * t
+    val titleSp = maxOf(w.value * 0.082f, 8f)
+    val subSp = maxOf(w.value * 0.055f, 6.5f)
+    Box(modifier) {
         Box(
             Modifier.fillMaxSize().clip(shape).drawBehind {
-                // opaque frosted body: the (blurred) background seen through the glass, so cards
-                // behind this one never show through sharply
-                val o = origin()
-                val bw = bd.size.width.toFloat()
-                val bh = bd.size.height.toFloat()
-                translate(-o.x, -o.y) {
-                    val img = bd.image
-                    if (img != null && bd.size.width > 0) {
-                        drawImage(
-                            img, srcSize = IntSize(img.width, img.height), dstSize = bd.size,
-                            filterQuality = FilterQuality.High
-                        )
-                    } else {
-                        drawRect(
-                            Brush.linearGradient(
-                                listOf(Color(0xFFD9922E), Color(0xFF8E2A10), Color(0xFF3A0A0A)),
-                                Offset.Zero, Offset(bw, bh)
-                            ),
-                            size = Size(bw, bh)
-                        )
+                if (opaque) {
+                    // the (blurred) background seen through the glass, so cards behind never show through
+                    val o = origin()
+                    val bw = bd.size.width.toFloat()
+                    val bh = bd.size.height.toFloat()
+                    translate(-o.x, -o.y) {
+                        val img = bd.image
+                        if (img != null && bd.size.width > 0) {
+                            drawImage(
+                                img, srcSize = IntSize(img.width, img.height), dstSize = bd.size,
+                                filterQuality = FilterQuality.High
+                            )
+                        } else {
+                            drawRect(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFFD9922E), Color(0xFF8E2A10), Color(0xFF3A0A0A)),
+                                    Offset.Zero, Offset(bw, bh)
+                                ),
+                                size = Size(bw, bh)
+                            )
+                        }
+                        drawRect(Color.Black.copy(0.08f), size = Size(bw, bh))
                     }
-                    drawRect(Color.Black.copy(0.08f), size = Size(bw, bh))
                 }
                 drawRect(Color.White.copy(0.20f))
                 drawRect(Grain.brush)
@@ -233,23 +237,25 @@ fun SongCard(
                 song, Modifier.padding(pad).fillMaxWidth().height(coverH - pad * 2),
                 RoundedCornerShape(corner * 0.75f)
             )
-            Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .height(strip * t).alpha(t).padding(horizontal = 4.dp),
-                Arrangement.Center, Alignment.CenterHorizontally
-            ) {
-                Text(
-                    title, color = Color.White, fontSize = titleSp.sp, lineHeight = (titleSp * 1.25f).sp,
-                    fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center, style = shadow
-                )
-                Text(
-                    subtitle, color = Color.White.copy(0.65f), fontSize = subSp.sp, lineHeight = (subSp * 1.25f).sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = shadow
-                )
+            if (t > 0.01f) {
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .height(strip * t).alpha(t).padding(horizontal = 4.dp),
+                    Arrangement.Center, Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        title, color = Color.White, fontSize = titleSp.sp, lineHeight = (titleSp * 1.25f).sp,
+                        fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center, style = TextShadow
+                    )
+                    Text(
+                        subtitle, color = Color.White.copy(0.65f), fontSize = subSp.sp, lineHeight = (subSp * 1.25f).sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, style = TextShadow
+                    )
+                }
             }
         }
-        Box(Modifier.fillMaxSize().border(1.dp, rim, shape))
+        Box(Modifier.fillMaxSize().border(1.dp, CardRim, shape))
         if (progress != null) {
             Canvas(Modifier.fillMaxSize()) {
                 val f = progress().coerceIn(0f, 1f)
@@ -279,6 +285,72 @@ fun SongCard(
                 }
             }
         }
+    }
+}
+
+/** Card of the LISTS tab that creates a new playlist. */
+@Composable
+fun NewTile(w: Dp, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(w * 0.11f)
+    Box(
+        modifier.clip(shape).drawBehind { drawRect(Color.White.copy(0.14f)); drawRect(Grain.brush) }
+            .border(1.dp, CardRim, shape),
+        Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Rounded.Add, "New playlist", Modifier.size(26.dp), tint = Color.White.copy(0.85f))
+            Spacer(Modifier.height(4.dp))
+            Text("New playlist", color = Color.White.copy(0.85f), fontSize = 8.sp)
+        }
+    }
+}
+
+/** One row of the "list" view mode: no image, just title and info. */
+@Composable
+fun SongRow(
+    title: String, sub: String, active: Boolean, selecting: Boolean, selected: Boolean,
+    modifier: Modifier = Modifier, progress: (() -> Float)? = null
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier.fillMaxWidth().height(46.dp).clip(shape)
+            .drawBehind { drawRect(Color.White.copy(if (active) 0.24f else 0.11f)); drawRect(Grain.brush) }
+    ) {
+        Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (selecting) {
+                Icon(
+                    if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null,
+                    Modifier.size(17.dp), tint = Color.White.copy(0.9f)
+                )
+                Spacer(Modifier.width(10.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextShadow)
+                Text(sub, color = Color.White.copy(0.6f), fontSize = 10.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (progress != null) {
+            Canvas(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(2.dp)) {
+                drawLine(Color.White, Offset(0f, size.height / 2), Offset(size.width * progress().coerceIn(0f, 1f), size.height / 2), size.height)
+            }
+        }
+    }
+}
+
+/** Round profile picture (or a person icon). */
+@Composable
+fun Avatar(path: String, version: Int, size: Dp, modifier: Modifier = Modifier) {
+    val bmp = remember(path, version) {
+        if (path.isEmpty()) null else try { BitmapFactory.decodeFile(path)?.asImageBitmap() } catch (e: Exception) { null }
+    }
+    Box(
+        modifier.size(size).clip(CircleShape).background(Color.White.copy(0.18f)),
+        Alignment.Center
+    ) {
+        if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Icon(Icons.Rounded.Person, null, Modifier.size(size * 0.55f), tint = Color.White.copy(0.7f))
     }
 }
 

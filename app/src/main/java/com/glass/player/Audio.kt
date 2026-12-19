@@ -1,5 +1,6 @@
 package com.glass.player
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -143,7 +144,13 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { if (i.action == Intent.ACTION_SCREEN_OFF) maybeShowLockScreen() }
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                Intent.ACTION_SCREEN_OFF -> maybeShowLockScreen(false)
+                // wait a moment so the keyguard is really up
+                Intent.ACTION_SCREEN_ON -> Handler(Looper.getMainLooper()).postDelayed({ maybeShowLockScreen(true) }, 350L)
+            }
+        }
     }
 
     override fun onCreate() {
@@ -151,14 +158,19 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, PlayerHolder.get(this)).build()
         setMediaNotificationProvider(GlassNotificationProvider(this))
         ContextCompat.registerReceiver(
-            this, screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED
+            this, screenReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON) },
+            ContextCompat.RECEIVER_NOT_EXPORTED
         )
     }
 
     /** Custom full-screen lock screen player (needs "display over other apps"). */
-    private fun maybeShowLockScreen() {
+    private fun maybeShowLockScreen(screenOn: Boolean) {
         val p = PlayerHolder.get(this)
         if (!p.isPlaying || !Prefs(this).lockScreen || !Settings.canDrawOverlays(this)) return
+        val km = getSystemService(KeyguardManager::class.java)
+        if (screenOn && !km.isKeyguardLocked) return      // screen on: only above the lock screen
+        if (!screenOn && !km.isKeyguardSecure) return     // screen off: the phone locks (PIN/pattern) -> get ready
         try {
             startActivity(
                 Intent(this, LockScreenActivity::class.java)

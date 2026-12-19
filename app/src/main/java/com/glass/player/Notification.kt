@@ -34,7 +34,7 @@ import kotlin.math.min
 const val ACT_PREV = "com.glass.player.PREV"
 const val ACT_PLAY = "com.glass.player.PLAY"
 const val ACT_NEXT = "com.glass.player.NEXT"
-private const val CHANNEL = "glass_playback"
+private const val CHANNEL = "glass_playback_v2"
 private const val NOTIF_ID = 1001
 
 /** Buttons of the notification call these. */
@@ -65,7 +65,14 @@ class GlassNotificationProvider(private val ctx: Context) : MediaNotification.Pr
 
     init {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW))
+        // normal importance but without sound/vibration: some launchers (MIUI) fold "low" notifications
+        // into a grouped container with an icon and an arrow around our panel
+        val ch = NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_DEFAULT)
+        ch.setSound(null, null)
+        ch.enableVibration(false)
+        ch.setShowBadge(false)
+        ch.lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+        nm.createNotificationChannel(ch)
     }
 
     override fun createNotification(
@@ -135,8 +142,8 @@ class GlassNotificationProvider(private val ctx: Context) : MediaNotification.Pr
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
         return MediaNotification(NOTIF_ID, n)
     }

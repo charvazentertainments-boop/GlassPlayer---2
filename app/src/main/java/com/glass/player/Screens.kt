@@ -34,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -67,7 +68,9 @@ class Metrics(val w: Dp, val h: Dp) {
     val cardH = cardW * 1.27f
     val pageW = cardW * 0.66f        // distance between neighbouring cards
     val panelH = w * 0.096f          // control pill height
-    val tileW = (w - margin * 2 - w * 0.0635f * 2) / 3f   // card width in the playlist grid
+    val listMargin = w * 0.075f      // side margin of header, cards, rows and dock in the playlist screen
+    val tileGap = w * 0.03f
+    val tileW = (w - listMargin * 2 - tileGap * 3) / 4f   // card width in the playlist grid (4 columns)
     val tileH = tileW / 0.835f
 }
 
@@ -199,15 +202,15 @@ fun BoxScope.Dock(vm: PlayerViewModel, screen: Screen, onBack: () -> Unit, onSea
     val yList = m.h - DockH - 12.dp
     Box(
         Modifier.align(Alignment.TopStart).offset(y = lerp(yNow, yList, t))
-            .fillMaxWidth().padding(horizontal = m.margin).height(DockH).alpha(vis)
+            .fillMaxWidth().padding(horizontal = lerp(m.margin, m.listMargin, t)).height(DockH).alpha(vis)
     ) {
         Column {
             Row(Modifier.fillMaxWidth().height(m.panelH), verticalAlignment = Alignment.CenterVertically) {
                 // back + search are shifted left so their glyphs line up with the card edge above
-                Box(Modifier.offset(x = (-13).dp).width(34.dp * t).fillMaxHeight().clipToBounds().alpha(t), Alignment.Center) {
+                Box(Modifier.offset(x = (-12).dp).width(34.dp * t).fillMaxHeight().clipToBounds().alpha(t), Alignment.Center) {
                     GlassIcon(Icons.Rounded.ArrowBackIosNew, "Back", size = 17.dp, alpha = 0.85f) { onBack() }
                 }
-                Box(Modifier.offset(x = (-13).dp).width(34.dp * t).fillMaxHeight().clipToBounds().alpha(t), Alignment.Center) {
+                Box(Modifier.offset(x = (-12).dp).width(34.dp * t).fillMaxHeight().clipToBounds().alpha(t), Alignment.Center) {
                     GlassIcon(Icons.Rounded.Search, "Search", size = 18.dp, alpha = 0.85f) { onSearch() }
                 }
                 ControlPanel(vm, Modifier.weight(1f))
@@ -443,7 +446,7 @@ fun ListScreen(
         else all.filter { !it.isNew && (it.title.lowercase().contains(q) || it.sub.lowercase().contains(q)) }
     }
     val activePos = if (tab == 0) tiles.indexOfFirst { it.songIndex == vm.index } else -1
-    val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = max(0, (max(activePos, 0) / 3 - 1) * 3))
+    val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = max(0, (max(activePos, 0) / 4 - 1) * 4))
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = max(0, max(activePos, 0) - 4))
     var intro by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) { delay(900); intro = false }
@@ -454,7 +457,7 @@ fun ListScreen(
     LaunchedEffect(vm.index, tab, tiles.size, vm.viewMode) {
         if (tab != 0 || activePos < 0 || q.isNotEmpty()) return@LaunchedEffect
         if (vm.viewMode == 0) {
-            val row = activePos / 3 * 3
+            val row = activePos / 4 * 4
             val vh = gridState.layoutInfo.viewportSize.height
             val ih = gridState.layoutInfo.visibleItemsInfo.firstOrNull()?.size?.height ?: 300
             val from = gridState.firstVisibleItemIndex
@@ -519,15 +522,15 @@ fun ListScreen(
         if (vm.viewMode == 0) {
             // grid of cards: only the visible cards exist
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3), state = gridState, modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = m.margin, end = m.margin, top = 14.dp, bottom = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(m.w * 0.0635f),
-                verticalArrangement = Arrangement.spacedBy(m.w * 0.035f)
+                columns = GridCells.Fixed(4), state = gridState, modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(start = m.listMargin, end = m.listMargin, top = 14.dp, bottom = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(m.tileGap),
+                verticalArrangement = Arrangement.spacedBy(m.tileGap)
             ) {
                 itemsIndexed(tiles, key = { _, t -> tileKey(t, tab) }, contentType = { _, _ -> 0 }) { pos, tile ->
                     val animateIn = remember { intro }
-                    val activeRow = max(activePos, 0) / 3
-                    Intro(animateIn, (abs(pos / 3 - activeRow) * 45L).coerceAtMost(500L), pos / 3 >= activeRow) {
+                    val activeRow = max(activePos, 0) / 4
+                    Intro(animateIn, (abs(pos / 4 - activeRow) * 45L).coerceAtMost(500L), pos / 4 >= activeRow) {
                         GridTile(
                             vm, tile, tab == 0 && tile.songIndex == vm.index,
                             tile.songIndex >= 0 && selected.contains(tile.song.id), onTap, onLong
@@ -539,7 +542,7 @@ fun ListScreen(
             // rows without images: title + info only
             LazyColumn(
                 state = listState, modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = m.margin, end = m.margin, top = 14.dp, bottom = 14.dp),
+                contentPadding = PaddingValues(start = m.listMargin, end = m.listMargin, top = 14.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 itemsIndexed(tiles, key = { _, t -> tileKey(t, tab) }, contentType = { _, _ -> 1 }) { _, tile ->
@@ -575,7 +578,7 @@ private fun SelectionBar(
 ) {
     val m = LocalMetrics.current
     Box(Modifier.fillMaxWidth().padding(top = 8.dp).height(30.dp), Alignment.Center) {
-        GlassSurface(Modifier.padding(horizontal = m.w * 0.06f).fillMaxWidth().height(30.dp), CircleShape) {
+        GlassSurface(Modifier.padding(horizontal = m.listMargin).fillMaxWidth().height(30.dp), CircleShape) {
             Row(Modifier.fillMaxSize().padding(start = 14.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("$count selected", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
                 BarIcon(Icons.Rounded.PlaylistPlay, "Play next", onPlayNext)
@@ -597,36 +600,36 @@ private fun ListHeader(
     val m = LocalMetrics.current
     Box(Modifier.fillMaxWidth().padding(top = 8.dp).height(30.dp), Alignment.Center) {
         if (search == null) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = m.w * 0.05f), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = m.listMargin), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     listOf("SONG", "ARTIST", "ALBUM", "LISTS").forEachIndexed { i, name ->
                         val sel = i == tab
-                        Box(Modifier.weight(1f), Alignment.Center) {
-                            Box(
-                                Modifier.height(22.dp).clip(CircleShape)
-                                    .background(if (sel) Color.White.copy(0.26f) else Color.Transparent)
-                                    .clickable { onTab(i) }.padding(horizontal = 10.dp),
-                                Alignment.Center
-                            ) {
-                                Text(
-                                    name, fontSize = 10.sp, letterSpacing = 0.4.sp,
-                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                                    color = Color.White.copy(if (sel) 1f else 0.68f)
-                                )
-                            }
+                        Box(
+                            Modifier.height(22.dp).clip(CircleShape)
+                                .background(if (sel) Color.White.copy(0.26f) else Color.Transparent)
+                                .clickable { onTab(i) }.padding(horizontal = 11.dp),
+                            Alignment.Center
+                        ) {
+                            Text(
+                                name, fontSize = 10.sp, letterSpacing = 0.4.sp,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                color = Color.White.copy(if (sel) 1f else 0.68f)
+                            )
                         }
                     }
                 }
+                Spacer(Modifier.width(6.dp))
                 GlassIcon(Icons.Rounded.Sort, "Sort", Modifier.size(26.dp), size = 16.dp, alpha = 0.85f) { onSort() }
+                // the glyph (not the touch box) ends exactly on the right margin
                 GlassIcon(
                     if (viewMode == 0) Icons.Rounded.ViewList else Icons.Rounded.GridView, "Change view",
-                    Modifier.size(26.dp), size = 16.dp, alpha = 0.85f
+                    Modifier.size(26.dp).offset(x = 5.dp), size = 16.dp, alpha = 0.85f
                 ) { onViewMode() }
             }
         } else {
             val focus = remember { FocusRequester() }
             LaunchedEffect(Unit) { focus.requestFocus() }
-            GlassSurface(Modifier.padding(horizontal = m.margin).fillMaxWidth().height(28.dp), CircleShape) {
+            GlassSurface(Modifier.padding(horizontal = m.listMargin).fillMaxWidth().height(28.dp), CircleShape) {
                 Row(Modifier.fillMaxSize().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f), Alignment.CenterStart) {
                         if (search.isEmpty()) Text("Search music", color = Color.White.copy(0.5f), fontSize = 11.sp)
@@ -717,10 +720,13 @@ private fun StatLine(label: String, value: String) {
 @Composable
 private fun ProfileSection(vm: PlayerViewModel) {
     var editName by remember { mutableStateOf(false) }
+    var statsOpen by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) vm.setProfilePhoto(uri)
     }
-    val snap = remember { vm.statsSnapshot() }
+    // computed only when the tab is opened
+    val snap = remember(statsOpen) { if (statsOpen) vm.statsSnapshot() else null }
+    val arrow by animateFloatAsState(if (statsOpen) 180f else 0f, tween(250), label = "arrow")
     Section("Profile") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Avatar(vm.profilePhotoPath, vm.profilePhotoVer, 58.dp, Modifier.clickable { picker.launch("image/*") })
@@ -733,26 +739,58 @@ private fun ProfileSection(vm: PlayerViewModel) {
                 Text("Tap the photo to change it", color = Color.White.copy(0.5f), fontSize = 9.sp)
             }
         }
-        StatLine("Total listening time", fmtDur(snap.totalMs))
-        StatLine("Today", fmtDur(snap.todayMs))
-        StatLine("Last 7 days", fmtDur(snap.weekMs))
-        StatLine("Songs played", "${snap.plays} plays · ${snap.songsPlayed} songs")
-        if (snap.top.isNotEmpty()) {
-            Spacer(Modifier.height(2.dp))
-            Text("TOP 10 BY LISTENING TIME", color = Color.White.copy(0.6f), fontSize = 9.sp, letterSpacing = 1.2.sp)
-            snap.top.forEachIndexed { i, (s, ms) ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${i + 1}", color = Color.White.copy(0.5f), fontSize = 10.sp, modifier = Modifier.width(18.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(s.title, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(s.artist, color = Color.White.copy(0.55f), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // collapsed tab: the listening statistics only open when the user asks for them
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color.White.copy(0.10f))
+                .clickable { statsOpen = !statsOpen }.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Listening statistics", color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f))
+            Icon(Icons.Rounded.ExpandMore, null, Modifier.size(18.dp).rotate(arrow), tint = Color.White.copy(0.8f))
+        }
+        AnimatedVisibility(visible = statsOpen && snap != null) {
+            if (snap != null) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatLine("Total listening time", fmtDur(snap.totalMs))
+                StatLine("Today", fmtDur(snap.todayMs))
+                StatLine("Last 7 days", fmtDur(snap.weekMs))
+                StatLine("Songs played", "${snap.plays} plays · ${snap.songsPlayed} songs")
+                if (snap.top.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text("TOP 10 BY LISTENING TIME", color = Color.White.copy(0.6f), fontSize = 9.sp, letterSpacing = 1.2.sp)
+                    snap.top.forEachIndexed { i, (s, ms) ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${i + 1}", color = Color.White.copy(0.5f), fontSize = 10.sp, modifier = Modifier.width(18.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(s.title, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(s.artist, color = Color.White.copy(0.55f), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text(fmtDur(ms), color = Color.White.copy(0.8f), fontSize = 10.sp)
+                        }
                     }
-                    Text(fmtDur(ms), color = Color.White.copy(0.8f), fontSize = 10.sp)
-                }
+                } else Text("Nothing played yet.", color = Color.White.copy(0.5f), fontSize = 10.sp)
             }
         }
     }
     if (editName) NameDialog(vm.profileName, { vm.changeProfileName(it) }) { editName = false }
+}
+
+/** Opens the MIUI/HyperOS permission page of the app (Show on lock screen, pop-up windows...). */
+private fun openAppPermissions(ctx: android.content.Context) {
+    try {
+        val i = Intent("miui.intent.action.APP_PERM_EDITOR")
+        i.setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+        i.putExtra("extra_pkgname", ctx.packageName)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(i)
+    } catch (e: Exception) {
+        try {
+            ctx.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (e2: Exception) {
+        }
+    }
 }
 
 @Composable
@@ -826,12 +864,20 @@ fun SettingsScreen(vm: PlayerViewModel, onBack: () -> Unit) {
                 else "Needs the \"Display over other apps\" permission (on Xiaomi also allow \"Display pop-up windows while running in the background\").",
                 color = Color.White.copy(0.55f), fontSize = 9.sp
             )
-            if (!canOverlay) ActionChip("Grant permission") {
-                ctx.startActivity(
-                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!canOverlay) ActionChip("Grant permission") {
+                    ctx.startActivity(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+                ActionChip("App permissions") { openAppPermissions(ctx) }
             }
+            Text(
+                "Xiaomi / HyperOS: in App permissions also allow \"Show on lock screen\" and " +
+                    "\"Display pop-up windows while running in the background\", and set Battery saver to \"No restrictions\".",
+                color = Color.White.copy(0.55f), fontSize = 9.sp
+            )
         }
         Section("Library") {
             Text("Hide tracks shorter than", color = Color.White, fontSize = 12.sp)

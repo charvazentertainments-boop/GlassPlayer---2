@@ -324,7 +324,9 @@ fun SongRow(
                 )
                 Spacer(Modifier.width(10.dp))
             }
-            Column(Modifier.weight(1f)) {
+            // the font has more empty space below the baseline than above the capitals;
+            // a small top padding makes the space above and below the two lines look equal
+            Column(Modifier.weight(1f).padding(top = 5.dp)) {
                 Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextShadow)
                 Text(sub, color = Color.White.copy(0.6f), fontSize = 10.sp,
@@ -434,15 +436,15 @@ fun VolumeBar(vm: PlayerViewModel, modifier: Modifier = Modifier) {
         }
         Box(
             Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp)
-                .pointerInput(Unit) { detectTapGestures { vm.updateVolume(it.x / size.width) } }
+                .pointerInput(Unit) { detectTapGestures { vm.setVolume(it.x / size.width) } }
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
-                        onDragStart = { val f = (it.x / size.width).coerceIn(0f, 1f); drag = f; vm.updateVolume(f) },
+                        onDragStart = { val f = (it.x / size.width).coerceIn(0f, 1f); drag = f; vm.setVolume(f) },
                         onDragEnd = { drag = null },
                         onDragCancel = { drag = null },
                         onHorizontalDrag = { change, _ ->
                             val f = (change.position.x / size.width).coerceIn(0f, 1f)
-                            drag = f; vm.updateVolume(f)
+                            drag = f; vm.setVolume(f)
                         }
                     )
                 }

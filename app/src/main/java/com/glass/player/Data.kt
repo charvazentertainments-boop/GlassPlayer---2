@@ -114,6 +114,15 @@ class Prefs(ctx: Context) {
     var lockScreen: Boolean
         get() = sp.getBoolean("lockScreen", false)
         set(v) { sp.edit().putBoolean("lockScreen", v).apply() }
+
+    // ---- online music ----
+    var jamendoId: String
+        get() = sp.getString("jamendoId", "") ?: ""
+        set(v) { sp.edit().putString("jamendoId", v).apply() }
+    /** 0 = Jamendo, 1 = Internet Archive */
+    var webSource: Int
+        get() = sp.getInt("webSource", 0)
+        set(v) { sp.edit().putInt("webSource", v).apply() }
 }
 
 // ============================================================ song edits

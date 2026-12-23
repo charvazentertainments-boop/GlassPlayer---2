@@ -39,6 +39,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -59,7 +62,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sign
 
-enum class Screen { NOW, LIST, SETTINGS }
+enum class Screen { NOW, LIST, SETTINGS, WEB }
 
 /** All layout numbers are fractions of the screen width, measured from the reference mock-ups. */
 class Metrics(val w: Dp, val h: Dp) {
@@ -122,7 +125,9 @@ fun GlassApp(vm: PlayerViewModel) {
     LaunchedEffect(Unit) { vm.loadSongs(); launcher.launch(perms) }
     LaunchedEffect(Unit) { delay(1500); minSplash = true }
     BackHandler(enabled = screen != Screen.NOW || search != null) {
-        if (search != null) search = null else screen = Screen.NOW
+        if (search != null) search = null
+        else if (screen == Screen.WEB) screen = Screen.LIST
+        else screen = Screen.NOW
     }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
@@ -143,9 +148,10 @@ fun GlassApp(vm: PlayerViewModel) {
                                 Screen.NOW -> NowScreen(vm, { screen = Screen.LIST }, { launcher.launch(perms) }) { menuSong = it }
                                 Screen.LIST -> ListScreen(
                                     vm, search, { search = it }, { menuSong = it },
-                                    { addTo = it }, { deleteTarget = it }
+                                    { addTo = it }, { deleteTarget = it }, { screen = Screen.WEB }
                                 ) { screen = Screen.NOW }
                                 Screen.SETTINGS -> SettingsScreen(vm) { screen = Screen.NOW }
+                                Screen.WEB -> WebScreen(vm) { screen = Screen.LIST }
                             }
                         }
                         Dock(
@@ -191,7 +197,7 @@ fun GlassApp(vm: PlayerViewModel) {
 fun BoxScope.Dock(vm: PlayerViewModel, screen: Screen, onBack: () -> Unit, onSearch: () -> Unit) {
     val m = LocalMetrics.current
     val t by animateFloatAsState(if (screen == Screen.LIST) 1f else 0f, tween(600, easing = FastOutSlowInEasing), label = "dock")
-    val vis by animateFloatAsState(if (screen == Screen.SETTINGS || vm.queue.isEmpty()) 0f else 1f, tween(300), label = "vis")
+    val vis by animateFloatAsState(if (screen == Screen.SETTINGS || screen == Screen.WEB || vm.queue.isEmpty()) 0f else 1f, tween(300), label = "vis")
     var volShown by remember { mutableStateOf(false) }
     LaunchedEffect(vm.volumeTick) {
         if (vm.volumeTick > 0) { volShown = true; delay(2200); volShown = false }
@@ -413,7 +419,7 @@ private fun GridTile(
 fun ListScreen(
     vm: PlayerViewModel, search: String?, onSearch: (String?) -> Unit,
     onMenu: (Song) -> Unit, onAddToPlaylist: (List<Song>) -> Unit, onDelete: (List<Song>) -> Unit,
-    onBack: () -> Unit
+    onOpenWeb: () -> Unit, onBack: () -> Unit
 ) {
     val m = LocalMetrics.current
     val ctx = LocalContext.current
@@ -501,6 +507,29 @@ fun ListScreen(
 
     val selSongs = if (selecting) vm.queue.filter { selected.contains(it.id) } else emptyList()
 
+    // pulling up past the end of the song list opens the online music page
+    val openWeb by rememberUpdatedState(onOpenWeb)
+    val tabNow by rememberUpdatedState(tab)
+    val pull = remember {
+        object : NestedScrollConnection {
+            var acc = 0f
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    if (available.y < 0f) {
+                        acc += -available.y
+                        if (acc > 260f && tabNow == 0) { acc = 0f; openWeb() }
+                    } else acc = 0f
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                acc = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         if (selecting) {
             SelectionBar(
@@ -522,7 +551,7 @@ fun ListScreen(
         if (vm.viewMode == 0) {
             // grid of cards: only the visible cards exist
             LazyVerticalGrid(
-                columns = GridCells.Fixed(4), state = gridState, modifier = Modifier.weight(1f),
+                columns = GridCells.Fixed(4), state = gridState, modifier = Modifier.weight(1f).nestedScroll(pull),
                 contentPadding = PaddingValues(start = m.listMargin, end = m.listMargin, top = 14.dp, bottom = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(m.tileGap),
                 verticalArrangement = Arrangement.spacedBy(m.tileGap)
@@ -537,11 +566,12 @@ fun ListScreen(
                         )
                     }
                 }
+                if (tab == 0) item(key = "web", span = { GridItemSpan(maxLineSpan) }) { WebEntry(onOpenWeb) }
             }
         } else {
             // rows without images: title + info only
             LazyColumn(
-                state = listState, modifier = Modifier.weight(1f),
+                state = listState, modifier = Modifier.weight(1f).nestedScroll(pull),
                 contentPadding = PaddingValues(start = m.listMargin, end = m.listMargin, top = 14.dp, bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -556,6 +586,7 @@ fun ListScreen(
                         progress = if (active) ({ vm.position.toFloat() / vm.duration.coerceAtLeast(1L) }) else null
                     )
                 }
+                if (tab == 0) item(key = "web") { WebEntry(onOpenWeb) }
             }
         }
         Spacer(Modifier.height(bottom))
@@ -564,6 +595,25 @@ fun ListScreen(
     if (showSort) SortDialog(vm) { showSort = false }
     if (newPlaylist) NewPlaylistDialog(vm) { newPlaylist = false }
     plMenu?.let { PlaylistMenu(vm, it) { plMenu = null } }
+}
+
+/** Last item of the song list: find and add free music from the web. */
+@Composable
+private fun WebEntry(onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp).height(44.dp).clip(RoundedCornerShape(12.dp))
+            .drawBehind { drawRect(Color.White.copy(0.11f)); drawRect(Grain.brush) }
+            .clickable { onClick() }.padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(Icons.Rounded.Search, null, Modifier.size(17.dp), tint = Color.White.copy(0.9f))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Find more music online", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text("Free & Creative Commons - or keep pulling up", color = Color.White.copy(0.55f), fontSize = 9.sp)
+        }
+        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp), tint = Color.White.copy(0.7f))
+    }
 }
 
 @Composable

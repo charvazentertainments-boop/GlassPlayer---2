@@ -3,6 +3,7 @@ package com.glass.player
 import android.app.Application
 import android.app.RecoverableSecurityException
 import android.content.ComponentName
+import android.content.ContentUris
 import android.content.Context
 import android.content.IntentSender
 import android.graphics.Bitmap
@@ -16,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -24,12 +26,14 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.UnknownHostException
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -75,6 +79,17 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
     var profilePhotoPath by mutableStateOf(prefs.profilePhoto); private set
     var profilePhotoVer by mutableIntStateOf(0); private set
     var lockScreenOn by mutableStateOf(prefs.lockScreen); private set
+
+    // ---- online music ----
+    var webQuery by mutableStateOf(""); private set
+    var webSource by mutableIntStateOf(prefs.webSource); private set
+    var webResults by mutableStateOf<List<WebTrack>>(emptyList()); private set
+    var webLoading by mutableStateOf(false); private set
+    var webError by mutableStateOf<String?>(null); private set
+    var jamendoId by mutableStateOf(prefs.jamendoId); private set
+    val downloads = mutableStateMapOf<String, DlState>()
+    private var webJob: Job? = null
+    private var lastSearch: Pair<String, Int>? = null
 
     val playlists: List<Playlist> get() = playlistStore.lists
 
@@ -160,23 +175,24 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         else -> list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
     }
 
-    fun loadSongs() {
-        viewModelScope.launch {
-            val raw = withContext(Dispatchers.IO) { MusicRepository.load(app, minSeconds * 1000L) }
-            originals = raw.associateBy { it.id }
-            val list = sortSongs(raw.map { overrides.apply(it) })
-            val curId = queue.getOrNull(index)?.id
-            allSongs = list
-            when {
-                list.isEmpty() -> if (queueIsAll) { player.clearMediaItems(); queue = emptyList() }
-                queue.isEmpty() -> restoreOrAdopt(list)
-                queueIsAll && list.map { it.id } != queue.map { it.id } -> {
-                    val start = list.indexOfFirst { it.id == curId }.coerceAtLeast(0)
-                    setQueue(list, start, player.isPlaying)
-                }
+    fun loadSongs() { viewModelScope.launch { reloadLibrary() } }
+
+    private suspend fun reloadLibrary() {
+        val raw = withContext(Dispatchers.IO) { MusicRepository.load(app, minSeconds * 1000L) }
+        originals = raw.associateBy { it.id }
+        val list = sortSongs(raw.map { overrides.apply(it) })
+        val curId = queue.getOrNull(index)?.id
+        allSongs = list
+        when {
+            list.isEmpty() -> if (queueIsAll) { player.clearMediaItems(); queue = emptyList() }
+            queue.isEmpty() -> restoreOrAdopt(list)
+            queueIsAll && list.map { it.id } != queue.map { it.id } -> {
+                val start = list.indexOfFirst { it.id == curId }.coerceAtLeast(0)
+                // keep playing from the same second while the new song is added to the list
+                setQueue(list, start, player.isPlaying, player.currentPosition)
             }
-            loaded = true
         }
+        loaded = true
     }
 
     /** App (re)opened: continue what the player is already doing, or restore the last session. */
@@ -382,7 +398,7 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         refreshVolume(true)
     }
 
-    fun updateVolume(f: Float) {
+    fun setVolume(f: Float) {
         val v = (f.coerceIn(0f, 1f) * maxVol()).roundToInt()
         if (v != audio.getStreamVolume(AudioManager.STREAM_MUSIC))
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
@@ -474,7 +490,7 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val path = withContext(Dispatchers.IO) { saveImage(uri, File(app.filesDir, "profile_${System.currentTimeMillis()}.jpg"), 512, true) }
             if (path != null) {
-                app.filesDir.listFiles()?.filter { it.name.startsWith("profile_") && it.absolutePath != path }?.forEach { it.delete() }
+                File(app.filesDir).listFiles()?.filter { it.name.startsWith("profile_") && it.absolutePath != path }?.forEach { it.delete() }
                 prefs.profilePhoto = path
                 profilePhotoPath = path
                 profilePhotoVer++
@@ -493,6 +509,87 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
             stats.totalMs, stats.todayMs(), stats.weekMs(), stats.totalPlays,
             stats.songs.count { it.value.count > 0 }, top
         )
+    }
+
+    // ---------------------------------------------------------------- online music
+    private fun friendly(e: Exception): String = when (e) {
+        is UnknownHostException -> "No internet connection"
+        else -> e.message ?: "Something went wrong"
+    }
+
+    fun changeJamendoId(v: String) { jamendoId = v.trim(); prefs.jamendoId = jamendoId; lastSearch = null }
+    fun changeWebSource(s: Int) { webSource = s; prefs.webSource = s }
+
+    fun clearWeb() {
+        webJob?.cancel()
+        webResults = emptyList(); webError = null; webLoading = false; lastSearch = null
+    }
+
+    fun searchWeb(q: String, source: Int) {
+        val key = q.trim() to source
+        if (key == lastSearch) return
+        lastSearch = key
+        webQuery = q
+        webJob?.cancel()
+        webJob = viewModelScope.launch {
+            webLoading = true
+            webError = null
+            try {
+                webResults = when {
+                    source == 0 && jamendoId.isBlank() -> emptyList()
+                    source == 0 -> WebMusic.searchJamendo(jamendoId, key.first)
+                    else -> WebMusic.searchArchive(key.first)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                webError = friendly(e)
+                webResults = emptyList()
+                lastSearch = null
+            }
+            webLoading = false
+        }
+    }
+
+    fun downloadWeb(t: WebTrack) {
+        val cur = downloads[t.id]
+        if (cur != null && !cur.done && cur.error == null) return
+        downloads[t.id] = DlState(0.02f)
+        viewModelScope.launch {
+            try {
+                val saved = WebMusic.download(app, t) { p -> downloads[t.id] = DlState(p.coerceIn(0.02f, 0.99f)) }
+                addDownloaded(saved, t)
+                downloads[t.id] = DlState(1f, done = true)
+                toast(if (saved.size == 1) "Added to your music" else "${saved.size} songs added to your music")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                downloads[t.id] = DlState(error = friendly(e))
+            }
+        }
+    }
+
+    /** Waits until the media scanner shows the new files, then gives them proper title, artist, album and cover. */
+    private suspend fun addDownloaded(items: List<WebMusic.Saved>, t: WebTrack) {
+        val ids = items.map { ContentUris.parseId(it.uri) }
+        for (attempt in 0 until 6) {
+            reloadLibrary()
+            if (ids.all { originals.containsKey(it) }) break
+            delay(800)
+        }
+        val dir = File(app.filesDir, "covers").apply { mkdirs() }
+        ids.forEachIndexed { k, id ->
+            if (!originals.containsKey(id)) return@forEachIndexed
+            val cover = t.imageUrl?.let {
+                WebMusic.downloadImage(it, File(dir, "${id}_${System.currentTimeMillis()}.jpg"))
+            }
+            updateOverride(id) {
+                it.copy(
+                    title = items[k].title.ifBlank { null }, artist = t.artist.ifBlank { null },
+                    album = t.album.ifBlank { null }, cover = cover
+                )
+            }
+        }
     }
 
     // ---------------------------------------------------------------- settings

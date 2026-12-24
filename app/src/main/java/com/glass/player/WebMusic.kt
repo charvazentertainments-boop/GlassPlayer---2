@@ -35,7 +35,9 @@ data class WebTrack(
     val source: String,       // "Jamendo" | "Internet Archive"
     val license: String,
     val audioUrl: String,     // Jamendo: direct file; Internet Archive: resolved at download time
-    val imageUrl: String?
+    val imageUrl: String?,
+    val pageUrl: String = "",                       // "Store" results: page in the official store
+    val fallbackUrls: List<String> = emptyList()    // other official addresses of the same file
 )
 
 class DlState(val progress: Float = 0f, val done: Boolean = false, val error: String? = null)
@@ -90,28 +92,62 @@ object WebMusic {
     }
 
     // ------------------------------------------------------------------ search
-    suspend fun searchJamendo(clientId: String, q: String): List<WebTrack> = withContext(io) {
-        val url = "https://api.jamendo.com/v3.0/tracks/?client_id=${enc(clientId)}&format=json&limit=25" +
-            "&imagesize=200&audioformat=mp32&search=${enc(q)}"
+    private fun norm(s: String) = s.lowercase().replace('ي', 'ی').replace('ك', 'ک').replace('\u200c', ' ')
+        .replace(Regex("[^\\p{L}\\p{M}\\p{N}]+"), " ").trim()
+
+    /** Keeps only results that contain every searched word, best title matches first. */
+    private fun List<WebTrack>.relevant(q: String): List<WebTrack> {
+        val query = norm(q)
+        val words = query.split(' ').filter { it.isNotEmpty() }
+        return mapNotNull { t ->
+            val title = norm(t.title)
+            val all = norm("${t.title} ${t.artist} ${t.album}")
+            if (words.any { !all.contains(it) }) return@mapNotNull null
+            var score = words.count { title.contains(it) } * 5
+            score += when {
+                title == query -> 100
+                title.startsWith(query) -> 60
+                title.contains(query) -> 40
+                else -> 0
+            }
+            t to score
+        }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    private fun jamendo(clientId: String, filter: String): List<WebTrack> {
+        val url = "https://api.jamendo.com/v3.0/tracks/?client_id=${enc(clientId)}&format=json&limit=50" +
+            "&imagesize=200&audioformat=mp32&$filter"
         val root = JSONObject(getText(url))
         root.optJSONObject("headers")?.let { h ->
             if (h.optString("status") == "failed") throw IOException(h.optString("error_message", "Jamendo refused the request"))
         }
         val arr = root.optJSONArray("results") ?: JSONArray()
-        (0 until arr.length()).map { arr.getJSONObject(it) }.map { t ->
-            val allowed = t.optBoolean("audiodownload_allowed", false)
-            WebTrack(
-                id = "jm" + t.optString("id"),
-                title = t.optString("name"),
-                artist = t.optString("artist_name"),
-                album = t.optString("album_name"),
-                durationSec = t.optInt("duration"),
-                source = "Jamendo",
-                license = licenseLabel(t.optString("license_ccurl")),
-                audioUrl = if (allowed) t.optString("audiodownload") else "",
-                imageUrl = t.optString("image").takeIf { it.isNotEmpty() }
-            )
-        }
+        return (0 until arr.length()).map { arr.getJSONObject(it) }
+            // only tracks whose artist allows downloading
+            .filter { it.optBoolean("audiodownload_allowed", false) }
+            .map { t ->
+                val id = t.optString("id")
+                WebTrack(
+                    id = "jm$id",
+                    title = t.optString("name"),
+                    artist = t.optString("artist_name"),
+                    album = t.optString("album_name"),
+                    durationSec = t.optInt("duration"),
+                    source = "Jamendo",
+                    license = licenseLabel(t.optString("license_ccurl")),
+                    audioUrl = t.optString("audiodownload"),
+                    imageUrl = t.optString("image").takeIf { it.isNotEmpty() },
+                    fallbackUrls = listOf(
+                        "https://api.jamendo.com/v3.0/tracks/file/?client_id=${enc(clientId)}&id=$id&audioformat=mp32&action=download",
+                        t.optString("audio")
+                    ).filter { it.isNotEmpty() }
+                )
+            }
+    }
+
+    suspend fun searchJamendo(clientId: String, q: String): List<WebTrack> = withContext(io) {
+        (jamendo(clientId, "namesearch=${enc(q)}") + jamendo(clientId, "search=${enc(q)}"))
+            .distinctBy { it.id }.relevant(q)
     }
 
     private fun firstText(v: Any?): String = when (v) {
@@ -121,13 +157,15 @@ object WebMusic {
     }
 
     suspend fun searchArchive(q: String): List<WebTrack> = withContext(io) {
-        val words = q.replace(Regex("[+\\-&|!(){}\\[\\]^\"~*?:\\\\/]"), " ").trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val words = norm(q).split(' ').filter { it.isNotEmpty() }
         if (words.isEmpty()) return@withContext emptyList<WebTrack>()
-        // only items that declare a license
-        val query = "(${words.joinToString(" AND ")}) AND mediatype:audio AND licenseurl:[* TO *]"
+        // every word must be in the title or the creator; no audiobooks / radio shows; only licensed items
+        val query = words.joinToString(" AND ") { "(title:$it OR creator:$it)" } +
+            " AND mediatype:audio AND licenseurl:[* TO *]" +
+            " AND NOT collection:(librivoxaudio OR oldtimeradio OR audio_bookspoetry OR podcasts OR radioprograms)"
         val url = "https://archive.org/advancedsearch.php?q=${enc(query)}" +
             "&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=licenseurl" +
-            "&rows=25&page=1&output=json&sort%5B%5D=downloads+desc"
+            "&rows=40&page=1&output=json&sort%5B%5D=downloads+desc"
         val docs = JSONObject(getText(url)).optJSONObject("response")?.optJSONArray("docs") ?: JSONArray()
         (0 until docs.length()).map { docs.getJSONObject(it) }.map { d ->
             val ident = d.optString("identifier")
@@ -141,6 +179,26 @@ object WebMusic {
                 license = licenseLabel(firstText(d.opt("licenseurl"))),
                 audioUrl = "",
                 imageUrl = "https://archive.org/services/img/$ident"
+            )
+        }.relevant(q)
+    }
+
+    /** Accurate catalog of commercial music (Apple's public search). Opens the official page; no download. */
+    suspend fun searchStore(q: String): List<WebTrack> = withContext(io) {
+        val url = "https://itunes.apple.com/search?term=${enc(q)}&media=music&entity=song&limit=30"
+        val arr = JSONObject(getText(url)).optJSONArray("results") ?: JSONArray()
+        (0 until arr.length()).map { arr.getJSONObject(it) }.map { t ->
+            WebTrack(
+                id = "it" + t.optString("trackId"),
+                title = t.optString("trackName"),
+                artist = t.optString("artistName"),
+                album = t.optString("collectionName"),
+                durationSec = (t.optLong("trackTimeMillis") / 1000).toInt(),
+                source = "Store",
+                license = t.optString("collectionName"),
+                audioUrl = "",
+                imageUrl = t.optString("artworkUrl100").takeIf { it.isNotEmpty() },
+                pageUrl = t.optString("trackViewUrl")
             )
         }
     }
@@ -215,22 +273,61 @@ object WebMusic {
             listOf(RemoteFile(t.audioUrl, t.title, "mp3"))
         } else archiveFiles(t)
         val out = ArrayList<Saved>()
+        var failure: IOException? = null
         files.forEachIndexed { i, f ->
-            val uri = saveFile(ctx, f, t) { p -> onProgress((i + p) / files.size) }
-            out += Saved(uri, f.title)
+            val urls = listOf(f.url) + if (t.source == "Jamendo") t.fallbackUrls else emptyList()
+            try {
+                val uri = saveFirstWorking(ctx, urls, f, t) { p -> onProgress((i + p) / files.size) }
+                out += Saved(uri, f.title)
+            } catch (e: IOException) {
+                failure = e   // keep the other files of an album
+            }
         }
+        if (out.isEmpty()) throw failure ?: IOException("Download failed")
         out
+    }
+
+    private fun saveFirstWorking(
+        ctx: Context, urls: List<String>, f: RemoteFile, t: WebTrack, progress: (Float) -> Unit
+    ): Uri {
+        var last: IOException? = null
+        for (u in urls) {
+            for (attempt in 0 until 2) {
+                try {
+                    return saveFile(ctx, RemoteFile(u, f.title, f.ext), t, progress)
+                } catch (e: IOException) {
+                    last = e
+                    Thread.sleep(900)
+                }
+            }
+        }
+        throw last ?: IOException("Download failed")
+    }
+
+    /** Follows redirects, also between http and https (which the system does not do by itself). */
+    private fun openFollow(url: String): HttpURLConnection {
+        var current = url
+        for (i in 0 until 6) {
+            val c = open(current, 30000)
+            if (c.responseCode !in listOf(301, 302, 303, 307, 308)) return c
+            val next = c.getHeaderField("Location") ?: return c
+            c.disconnect()
+            current = URL(URL(current), next).toString().replaceFirst("http://", "https://")
+        }
+        throw IOException("Too many redirects")
     }
 
     private fun saveFile(ctx: Context, f: RemoteFile, t: WebTrack, progress: (Float) -> Unit): Uri {
         val base = clean(if (t.artist.isBlank()) f.title else "${t.artist} - ${f.title}").take(90)
         val name = "$base.${f.ext}"
         val mime = mimeFor(f.ext)
-        val c = open(f.url, 30000)
+        val c = openFollow(f.url)
         var dest: Uri? = null
         try {
             if (c.responseCode !in 200..299) throw IOException("Server answered ${c.responseCode}")
-            if ((c.contentType ?: "").startsWith("text/")) throw IOException("The server did not return an audio file")
+            val type = c.contentType ?: ""
+            if (type.startsWith("text/") || type.contains("json") || type.contains("xml"))
+                throw IOException("The server did not return an audio file")
             val total = c.contentLengthLong
             val resolver = ctx.contentResolver
             val sink: OutputStream

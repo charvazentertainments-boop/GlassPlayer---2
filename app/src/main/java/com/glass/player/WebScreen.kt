@@ -87,7 +87,7 @@ fun WebScreen(vm: PlayerViewModel, onBack: () -> Unit) {
             Modifier.padding(start = m.listMargin, end = m.listMargin, top = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf("Jamendo" to 0, "Internet Archive" to 1).forEach { (label, i) ->
+            listOf("Stores" to 2, "Jamendo · free" to 0, "Archive · free" to 1).forEach { (label, i) ->
                 val sel = i == source
                 Box(
                     Modifier.clip(CircleShape).background(Color.White.copy(if (sel) 0.30f else 0.10f))
@@ -96,10 +96,27 @@ fun WebScreen(vm: PlayerViewModel, onBack: () -> Unit) {
             }
         }
         Text(
-            "Free and Creative Commons music only. Search by title, artist or album.",
+            if (source == 2) "All released music. Opens the official store or streaming page (no download)."
+            else "Free and Creative Commons music only - you can download these.",
             color = Color.White.copy(0.5f), fontSize = 9.sp,
             modifier = Modifier.padding(start = m.listMargin, end = m.listMargin, top = 8.dp)
         )
+        if (source == 2 && query.trim().length >= 2) Row(
+            Modifier.padding(start = m.listMargin, end = m.listMargin, top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val term = Uri.encode(query.trim())
+            listOf(
+                "YouTube Music" to "https://music.youtube.com/search?q=$term",
+                "Spotify" to "https://open.spotify.com/search/$term",
+                "Beeptunes (فارسی)" to "https://beeptunes.com"
+            ).forEach { (label, url) ->
+                Box(
+                    Modifier.clip(CircleShape).background(Color.White.copy(0.10f))
+                        .clickable { openLink(ctx, url) }.padding(horizontal = 11.dp, vertical = 5.dp)
+                ) { Text("$label ↗", color = Color.White, fontSize = 10.sp) }
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 source == 0 && vm.jamendoId.isBlank() -> Box(Modifier.padding(horizontal = m.listMargin, vertical = 16.dp)) {
@@ -130,18 +147,28 @@ fun WebScreen(vm: PlayerViewModel, onBack: () -> Unit) {
                 query.trim().length < 2 -> Hint("Type a song, artist or album name to search.")
                 vm.webLoading -> Box(Modifier.fillMaxSize(), Alignment.Center) { LoadingLine() }
                 vm.webError != null -> Hint(vm.webError ?: "")
-                vm.webResults.isEmpty() -> Hint("No free tracks found for \"${query.trim()}\".\nTry another spelling or the other source.")
+                vm.webResults.isEmpty() -> Hint(
+                    if (source == 2) "Nothing found for \"${query.trim()}\"."
+                    else "No free track matches \"${query.trim()}\".\nWell-known commercial songs are only in the Stores tab."
+                )
                 else -> LazyColumn(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = m.listMargin, end = m.listMargin, top = 14.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(vm.webResults, key = { it.id }) { t ->
-                        WebRow(t, vm.downloads[t.id]) { vm.downloadWeb(t) }
+                        WebRow(t, vm.downloads[t.id]) { if (t.source == "Store") openLink(ctx, t.pageUrl) else vm.downloadWeb(t) }
                     }
                 }
             }
         }
+    }
+}
+
+private fun openLink(ctx: android.content.Context, url: String) {
+    try {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (e: Exception) {
     }
 }
 
@@ -208,7 +235,8 @@ private fun WebRow(t: WebTrack, st: DlState?, onDownload: () -> Unit) {
                 st?.done == true -> Icon(Icons.Rounded.CheckCircle, "Added", Modifier.size(22.dp), tint = Color.White)
                 st != null && st.error == null -> Ring(st.progress)
                 else -> Icon(
-                    if (st?.error != null) Icons.Rounded.ErrorOutline else Icons.Rounded.Download,
+                    if (t.source == "Store") Icons.Rounded.OpenInNew
+                    else if (st?.error != null) Icons.Rounded.ErrorOutline else Icons.Rounded.Download,
                     if (blocked) "Download not allowed" else "Download", Modifier.size(22.dp),
                     tint = Color.White.copy(if (blocked) 0.25f else 0.92f)
                 )

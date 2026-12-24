@@ -490,11 +490,7 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val path = withContext(Dispatchers.IO) { saveImage(uri, File(app.filesDir, "profile_${System.currentTimeMillis()}.jpg"), 512, true) }
             if (path != null) {
-                app.filesDir.listFiles()?.filter {
-                    it.name.startsWith("profile_") && it.absolutePath != path
-                }?.forEach {
-                    it.delete()
-                }
+                app.filesDir.listFiles()?.filter { it.name.startsWith("profile_") && it.absolutePath != path }?.forEach { it.delete() }
                 prefs.profilePhoto = path
                 profilePhotoPath = path
                 profilePhotoVer++
@@ -518,6 +514,7 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------- online music
     private fun friendly(e: Exception): String = when (e) {
         is UnknownHostException -> "No internet connection"
+        is java.net.SocketException, is java.net.SocketTimeoutException -> "Connection was interrupted - tap to try again"
         else -> e.message ?: "Something went wrong"
     }
 
@@ -542,6 +539,7 @@ class PlayerViewModel(private val app: Application) : AndroidViewModel(app) {
                 webResults = when {
                     source == 0 && jamendoId.isBlank() -> emptyList()
                     source == 0 -> WebMusic.searchJamendo(jamendoId, key.first)
+                    source == 2 -> WebMusic.searchStore(key.first)
                     else -> WebMusic.searchArchive(key.first)
                 }
             } catch (e: CancellationException) {
